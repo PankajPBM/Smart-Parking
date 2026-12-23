@@ -32,6 +32,9 @@
     public static java.lang.String computeLicenseHmac(java.lang.String, java.lang.String, java.lang.String);
 }
 
-# ZXing QR Code
+# ZXing QR Code & Embedded Camera Scanner
 -keep class com.google.zxing.** { *; }
 -dontwarn com.google.zxing.**
+-keep class com.journeyapps.barcodescanner.** { *; }
+-dontwarn com.journeyapps.barcodescanner.**
+-keep class com.smartparking.app.hardware.scanner.QrCaptureActivity { *; }

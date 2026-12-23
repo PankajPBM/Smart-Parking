@@ -11,7 +11,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -31,6 +34,7 @@ import com.smartparking.app.hardware.sunmi.SunmiScannerReceiver
 import com.smartparking.app.license.PbLicenseService
 import com.smartparking.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -50,6 +54,18 @@ fun DashboardScreen(
 
     var licenseState by remember { mutableStateOf(licenseService.getLicenseState()) }
     var isSyncing by remember { mutableStateOf(false) }
+
+    // Real-time ticking clock (updates every second for live clock + parked durations)
+    var currentTimeMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentTimeMillis = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val liveClockText = remember(currentTimeMillis) {
+        SimpleDateFormat("dd MMM • hh:mm:ss a", Locale.getDefault()).format(Date(currentTimeMillis))
+    }
 
     // Start of current day timestamp for shift metrics
     val startOfDay = remember {
@@ -75,9 +91,10 @@ fun DashboardScreen(
         withContext(Dispatchers.IO) {
             com.smartparking.app.sync.ParkingSyncService.getInstance(context).syncWithCloud()
         }
+        licenseState = licenseService.getLicenseState()
     }
 
-    // Auto-navigate to exit when barcode/QR is scanned anywhere from the dashboard
+    // Auto-navigate to exit when hardware barcode/QR is scanned anywhere from the dashboard
     LaunchedEffect(Unit) {
         SunmiScannerReceiver.scanFlow.collect { result ->
             if (result.data.isNotBlank()) {
@@ -94,6 +111,7 @@ fun DashboardScreen(
                 capabilities = capabilities,
                 licenseState = licenseState,
                 isSyncing = isSyncing,
+                onQuickScanClick = { navController.navigate("exit?autoScan=true") },
                 onLicenseClick = { navController.navigate("license") },
                 onMembershipClick = { navController.navigate("membership") },
                 onReportsClick = { navController.navigate("reports") },
@@ -118,12 +136,55 @@ fun DashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item { Spacer(modifier = Modifier.height(4.dp)) }
+            item { Spacer(modifier = Modifier.height(2.dp)) }
 
-            // 1. PRIMARY OPERATIONAL ACTIONS (Vehicle Entry & Exit)
+            // 0. LIVE REAL-TIME TERMINAL CLOCK STRIP
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccessTime,
+                                contentDescription = null,
+                                tint = PrimaryBlue,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "LIVE TIME",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryBlue
+                            )
+                        }
+                        Text(
+                            text = liveClockText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // 1. PRIMARY OPERATIONAL ACTIONS (Vehicle Entry & Vehicle Exit)
             item {
                 HeroActionsSection(
                     onEntryClick = { navController.navigate("entry") },
@@ -140,7 +201,7 @@ fun DashboardScreen(
                 )
             }
 
-            // 3. TODAY'S SHIFT METRICS (3 Non-duplicate clean summary cards)
+            // 3. TODAY'S SHIFT METRICS (3 Perfectly Aligned Equal-Height Tiles)
             item {
                 ShiftMetricsRow(
                     parkedCount = parkedCount,
@@ -156,21 +217,28 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Currently Parked Vehicles (${liveParkedSessions.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            text = "Parked Vehicles (${liveParkedSessions.size})",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Tap any vehicle to quickly bill and exit",
+                            text = "Tap any vehicle to bill & exit",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    TextButton(onClick = { navController.navigate("reports") }) {
-                        Text("All Logs", fontWeight = FontWeight.Bold)
+                    TextButton(
+                        onClick = { navController.navigate("reports") },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("All Logs", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
                     }
                 }
             }
@@ -179,25 +247,25 @@ fun DashboardScreen(
             if (liveParkedSessions.isEmpty()) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(28.dp),
+                                .padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(text = "🅿️", fontSize = 36.sp)
+                            Text(text = "🅿️", fontSize = 32.sp)
                             Text(
                                 text = "Parking Lot is Empty",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Tap \"Vehicle Entry\" to record incoming vehicle and print ticket.",
+                                text = "Tap \"Vehicle Entry\" to record incoming vehicle and print QR slip.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -208,6 +276,7 @@ fun DashboardScreen(
                 items(liveParkedSessions.take(15), key = { it.id }) { session ->
                     LiveParkedVehicleItem(
                         session = session,
+                        nowMillis = currentTimeMillis,
                         onExitClick = {
                             navController.navigate("exit?ticketNo=${session.ticketNumber}")
                         }
@@ -215,7 +284,7 @@ fun DashboardScreen(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(24.dp)) }
+            item { Spacer(modifier = Modifier.height(20.dp)) }
         }
     }
 }
@@ -225,6 +294,7 @@ fun DashboardTopBar(
     capabilities: DeviceCapabilities?,
     licenseState: PbLicenseService.LicenseState,
     isSyncing: Boolean,
+    onQuickScanClick: () -> Unit,
     onLicenseClick: () -> Unit,
     onMembershipClick: () -> Unit,
     onReportsClick: () -> Unit,
@@ -242,8 +312,10 @@ fun DashboardTopBar(
                 ) {
                     Text(
                         text = "Smart Parking",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Box(
                         modifier = Modifier
@@ -252,17 +324,28 @@ fun DashboardTopBar(
                     )
                 }
                 Text(
-                    text = capabilities?.let { "${it.manufacturer} ${it.model} • SN: ${it.serialNumber}" } ?: "SUNMI POS Terminal",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = capabilities?.let { "${it.manufacturer} ${it.model}" } ?: "SUNMI POS",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },
         actions = {
-            // License Status Pill
+            // Instant Camera QR Scan Button right in Top Bar
+            IconButton(onClick = onQuickScanClick) {
+                Icon(
+                    imageVector = Icons.Default.QrCodeScanner,
+                    contentDescription = "Scan Ticket QR",
+                    tint = PrimaryBlue
+                )
+            }
+
+            // Compact License Status Pill
             Surface(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable { onLicenseClick() },
                 color = when (licenseState) {
                     is PbLicenseService.LicenseState.ProActive -> SuccessGreen.copy(alpha = 0.15f)
@@ -270,29 +353,25 @@ fun DashboardTopBar(
                     is PbLicenseService.LicenseState.Expired -> ErrorRed.copy(alpha = 0.15f)
                 }
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = when (licenseState) {
-                            is PbLicenseService.LicenseState.ProActive -> "👑 PRO"
-                            is PbLicenseService.LicenseState.TrialActive -> "⏳ ${(licenseState as? PbLicenseService.LicenseState.TrialActive)?.daysRemaining ?: 7}d Trial"
-                            is PbLicenseService.LicenseState.Expired -> "🔴 Expired"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = when (licenseState) {
-                            is PbLicenseService.LicenseState.ProActive -> SuccessGreen
-                            is PbLicenseService.LicenseState.TrialActive -> PrimaryBlue
-                            is PbLicenseService.LicenseState.Expired -> ErrorRed
-                        }
-                    )
-                }
+                Text(
+                    text = when (licenseState) {
+                        is PbLicenseService.LicenseState.ProActive -> "👑 PRO"
+                        is PbLicenseService.LicenseState.TrialActive -> "⏳ ${licenseState.daysRemaining}d"
+                        is PbLicenseService.LicenseState.Expired -> "🔴 Exp"
+                    },
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    color = when (licenseState) {
+                        is PbLicenseService.LicenseState.ProActive -> SuccessGreen
+                        is PbLicenseService.LicenseState.TrialActive -> PrimaryBlue
+                        is PbLicenseService.LicenseState.Expired -> ErrorRed
+                    }
+                )
             }
 
-            // All Secondary Features Arranged Under Single Menu Icon (No Dashboard Clutter or Duplication)
+            // Secondary Tools Menu
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
                     Icon(
@@ -305,11 +384,11 @@ fun DashboardTopBar(
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                    modifier = Modifier.width(230.dp)
+                    modifier = Modifier.width(225.dp)
                 ) {
                     DropdownMenuItem(
                         text = { Text("VIP Memberships", fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = { Text("👑", fontSize = 18.sp) },
+                        leadingIcon = { Text("👑", fontSize = 17.sp) },
                         onClick = {
                             menuExpanded = false
                             onMembershipClick()
@@ -317,7 +396,7 @@ fun DashboardTopBar(
                     )
                     DropdownMenuItem(
                         text = { Text("Reports & History", fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = { Text("📊", fontSize = 18.sp) },
+                        leadingIcon = { Text("📊", fontSize = 17.sp) },
                         onClick = {
                             menuExpanded = false
                             onReportsClick()
@@ -325,7 +404,7 @@ fun DashboardTopBar(
                     )
                     DropdownMenuItem(
                         text = { Text("PB License & Trial", fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = { Text("🔑", fontSize = 18.sp) },
+                        leadingIcon = { Text("🔑", fontSize = 17.sp) },
                         onClick = {
                             menuExpanded = false
                             onLicenseClick()
@@ -333,7 +412,7 @@ fun DashboardTopBar(
                     )
                     DropdownMenuItem(
                         text = { Text("Terminal Diagnostics", fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = { Text("⚙️", fontSize = 18.sp) },
+                        leadingIcon = { Text("⚙️", fontSize = 17.sp) },
                         onClick = {
                             menuExpanded = false
                             onInfoClick()
@@ -352,7 +431,7 @@ fun DashboardTopBar(
                                 }
                             }
                         },
-                        leadingIcon = { Text("🔄", fontSize = 18.sp) },
+                        leadingIcon = { Text("🔄", fontSize = 17.sp) },
                         onClick = {
                             menuExpanded = false
                             onSyncClick()
@@ -374,17 +453,17 @@ fun HeroActionsSection(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // VEHICLE ENTRY HERO CARD
         Card(
             modifier = Modifier
                 .weight(1f)
-                .height(112.dp)
+                .height(116.dp)
                 .clickable { onEntryClick() },
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = PrimaryBlue),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -395,19 +474,20 @@ fun HeroActionsSection(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "🚗", fontSize = 28.sp)
+                    Text(text = "🚗", fontSize = 26.sp)
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.White.copy(alpha = 0.2f)
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.White.copy(alpha = 0.22f)
                     ) {
                         Text(
-                            text = "NEW IN",
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "IN",
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 1
                         )
                     }
                 }
@@ -415,14 +495,18 @@ fun HeroActionsSection(
                 Column {
                     Text(
                         text = "Vehicle Entry",
-                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Print Ticket",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f)
+                        text = "Print QR Ticket",
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -432,11 +516,11 @@ fun HeroActionsSection(
         Card(
             modifier = Modifier
                 .weight(1f)
-                .height(112.dp)
+                .height(116.dp)
                 .clickable { onExitClick() },
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = SuccessGreen),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -447,19 +531,20 @@ fun HeroActionsSection(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "🚪", fontSize = 28.sp)
+                    Text(text = "🚪", fontSize = 26.sp)
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.White.copy(alpha = 0.2f)
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.White.copy(alpha = 0.22f)
                     ) {
                         Text(
-                            text = "OUT & PAY",
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "OUT",
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 1
                         )
                     }
                 }
@@ -467,14 +552,18 @@ fun HeroActionsSection(
                 Column {
                     Text(
                         text = "Vehicle Exit",
-                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "Scan QR & Bill",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f)
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -493,26 +582,27 @@ fun OccupancyCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Parking Availability",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                     Row(
                         verticalAlignment = Alignment.Bottom,
@@ -520,28 +610,30 @@ fun OccupancyCard(
                     ) {
                         Text(
                             text = "$available",
-                            style = MaterialTheme.typography.headlineSmall,
+                            fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isNearCapacity) AmberWarning else SuccessGreen
                         )
                         Text(
-                            text = "free spots / $total total",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "free / $total total",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
                     }
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(8.dp),
                     color = if (isNearCapacity) ErrorRed.copy(alpha = 0.15f) else SuccessGreen.copy(alpha = 0.15f)
                 ) {
                     Text(
-                        text = "${(percentage * 100).toInt()}% OCCUPIED",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "${(percentage * 100).toInt()}% FULL",
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (isNearCapacity) ErrorRed else SuccessGreen
+                        color = if (isNearCapacity) ErrorRed else SuccessGreen,
+                        maxLines = 1
                     )
                 }
             }
@@ -561,13 +653,13 @@ fun OccupancyCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Occupied: $occupied spots",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "Occupied: $occupied",
+                    fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "Available: $available spots",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "Available: $available",
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = SuccessGreen
                 )
@@ -584,11 +676,11 @@ fun ShiftMetricsRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         ShiftMetricTile(
             modifier = Modifier.weight(1f),
-            title = "Parked Now",
+            title = "Parked",
             value = "$parkedCount",
             icon = "🚗",
             color = StatusParked
@@ -619,34 +711,39 @@ fun ShiftMetricTile(
     color: Color
 ) {
     Card(
-        modifier = modifier,
+        modifier = modifier.height(86.dp),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                Text(text = icon, fontSize = 14.sp)
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Text(text = icon, fontSize = 16.sp)
             }
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleLarge,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
-                color = color
+                color = color,
+                maxLines = 1
             )
         }
     }
@@ -655,10 +752,11 @@ fun ShiftMetricTile(
 @Composable
 fun LiveParkedVehicleItem(
     session: ParkingSessionEntity,
+    nowMillis: Long,
     onExitClick: () -> Unit
 ) {
-    val timeFormat = SimpleDateFormat("hh:mm a", Locale.getDefault())
-    val elapsedMinutes = ((System.currentTimeMillis() - session.entryTime) / 60000).coerceAtLeast(0)
+    val timeFormat = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
+    val elapsedMinutes = ((nowMillis - session.entryTime) / 60000L).coerceAtLeast(0L)
     val elapsedFormatted = if (elapsedMinutes < 60) "${elapsedMinutes}m" else "${elapsedMinutes / 60}h ${elapsedMinutes % 60}m"
 
     Card(
@@ -672,18 +770,19 @@ fun LiveParkedVehicleItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = PrimaryBlue.copy(alpha = 0.12f),
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
@@ -694,45 +793,52 @@ fun LiveParkedVehicleItem(
                                 "TRUCK" -> "🚚"
                                 else -> "🚗"
                             },
-                            fontSize = 22.sp
+                            fontSize = 20.sp
                         )
                     }
                 }
 
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = session.vehicleNumber,
-                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
-                            text = "In: ${timeFormat.format(Date(session.entryTime))}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "In ${timeFormat.format(Date(session.entryTime))}",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
-                        Text(text = "•", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(text = "•", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
                             text = elapsedFormatted,
-                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = PrimaryBlue
+                            color = PrimaryBlue,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
+            Spacer(modifier = Modifier.width(8.dp))
+
             Button(
                 onClick = onExitClick,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.height(36.dp)
             ) {
-                Text("EXIT & BILL", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("EXIT", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
         }
     }

@@ -267,15 +267,19 @@ class SunmiAidlPrinterAdapter(
                 setBold(service, false)
 
                 service.printText("TYPE   : $vehicleType\n", noOpCallback)
-                service.printText("ZONE   : $zoneName\n", noOpCallback)
+                if (zoneName.isNotBlank()) {
+                    service.printText("ZONE   : $zoneName\n", noOpCallback)
+                }
                 service.printText("ENTRY  : $entryTime\n", noOpCallback)
                 service.printText("OPERATOR: $operatorName\n", noOpCallback)
                 service.printText("$divider\n", noOpCallback)
 
-                // 5. Tariff info
-                service.setFontSize(16f, noOpCallback)
-                service.printText("Rate: $rateInfo\n", noOpCallback)
-                service.printText("$divider\n", noOpCallback)
+                // 5. Tariff info (only if provided)
+                if (rateInfo.isNotBlank()) {
+                    service.setFontSize(16f, noOpCallback)
+                    service.printText("Rate: $rateInfo\n", noOpCallback)
+                    service.printText("$divider\n", noOpCallback)
+                }
 
                 // 6. QR Code
                 service.setAlignment(1, noOpCallback) // Center

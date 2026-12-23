@@ -186,33 +186,35 @@ fun ReportsScreen(
                         SessionHistoryItem(
                             session = session,
                             onReprint = {
-                                val dateFormat = SimpleDateFormat("dd MMM hh:mm a", Locale.getDefault())
+                                val dateFormat = SimpleDateFormat("dd MMM yyyy hh:mm:ss a", Locale.getDefault())
                                 if (session.status == "PARKED") {
                                     hardwareService.autoPrintEntryTicket(
-                                        siteName = "Smart Parking Terminal",
+                                        siteName = "Smart Parking",
                                         ticketNo = session.ticketNumber,
                                         vehicleNo = session.vehicleNumber,
                                         vehicleType = session.vehicleTypeId,
                                         entryTime = dateFormat.format(Date(session.entryTime)),
-                                        zoneName = "Zone A",
-                                        operatorName = "Operator",
-                                        rateInfo = "Standard Rate"
+                                        zoneName = session.zoneId ?: "",
+                                        operatorName = "Gate Operator",
+                                        rateInfo = ""
                                     ) {
                                         coroutineScope.launch {
                                             Toast.makeText(context, "Ticket Reprinted: ${session.ticketNumber}", Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 } else {
-                                    val exitTimeStr = session.exitTime?.let { dateFormat.format(Date(it)) } ?: "N/A"
+                                    val exitTimeStr = session.exitTime?.let { dateFormat.format(Date(it)) } ?: ""
+                                    val mins = session.durationMinutes ?: 0
+                                    val durStr = if (mins < 60) "${mins}m" else "${mins / 60}h ${mins % 60}m"
                                     hardwareService.autoPrintExitReceipt(
-                                        siteName = "Smart Parking Terminal",
+                                        siteName = "Smart Parking",
                                         receiptNo = "RCP-" + session.ticketNumber.takeLast(8),
                                         ticketNo = session.ticketNumber,
                                         vehicleNo = session.vehicleNumber,
                                         vehicleType = session.vehicleTypeId,
                                         entryTime = dateFormat.format(Date(session.entryTime)),
                                         exitTime = exitTimeStr,
-                                        duration = "${session.durationMinutes ?: 0}m",
+                                        duration = durStr,
                                         parkingFee = session.grossAmount,
                                         discount = session.discountAmount,
                                         totalPaid = session.netAmount,

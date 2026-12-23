@@ -61,6 +61,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Portrait Instant Camera QR/Barcode Scanner for SUNMI Handhelds -->
+        <activity
+            android:name=".hardware.scanner.QrCaptureActivity"
+            android:screenOrientation="portrait"
+            android:stateNotNeeded="true"
+            android:windowSoftInputMode="stateAlwaysHidden"
+            android:theme="@style/zxing_CaptureTheme"
+            tools:replace="android:screenOrientation" />
+
         <!-- SUNMI Scanner Broadcast Receiver -->
         <receiver
             android:name=".hardware.sunmi.SunmiScannerReceiver"

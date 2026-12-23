@@ -9,7 +9,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Phone
@@ -23,10 +24,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -48,7 +52,14 @@ import java.util.UUID
 @Composable
 fun VehicleEntryScreen(
     navController: NavController,
-    onGenerateTicket: (plateNumber: String, vehicleType: String, zone: String, customerPhone: String) -> Unit = { _, _, _, _ -> }
+    onGenerateTicket: (
+        ticketNo: String,
+        plateNumber: String,
+        vehicleType: String,
+        zone: String,
+        customerPhone: String,
+        entryTimeMillis: Long
+    ) -> Unit = { _, _, _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -72,37 +83,46 @@ fun VehicleEntryScreen(
     var selectedVehicleType by remember {
         mutableStateOf(activeVehicleTypes.firstOrNull { it.id == "CAR" }?.id ?: activeVehicleTypes.first().id)
     }
-    var selectedZone by remember { mutableStateOf("Ground Floor - A") }
+    var selectedZone by remember { mutableStateOf("") }
     var customerPhone by remember { mutableStateOf("") }
     var isPrinting by remember { mutableStateOf(false) }
+
+    // Real-time ticking clock for accurate entry timestamp display
+    var currentTimeMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentTimeMillis = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val liveClockText = remember(currentTimeMillis) {
+        SimpleDateFormat("dd MMM yyyy • hh:mm:ss a", Locale.getDefault()).format(Date(currentTimeMillis))
+    }
 
     // Toggle between Numeric Keypad (default) and Full Character Keyboard
     var isNumericKeyboard by remember { mutableStateOf(true) }
 
     var matchedMember by remember { mutableStateOf<MembershipEntity?>(null) }
 
-    // Auto-focus and auto-show keyboard
+    // Auto-focus and auto-show numeric keyboard
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(Unit) {
-        delay(250) // Small delay to guarantee Compose layout pass completes
+        delay(220)
         try {
             focusRequester.requestFocus()
             keyboardController?.show()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        } catch (_: Exception) {}
     }
 
-    // Ensure selected vehicle type is valid among enabled ones
     LaunchedEffect(activeVehicleTypes) {
         if (activeVehicleTypes.none { it.id == selectedVehicleType }) {
             selectedVehicleType = activeVehicleTypes.first().id
         }
     }
 
-    // Real-time lookup for active membership whenever plate number is entered
+    // Real-time lookup for active VIP membership
     LaunchedEffect(plateNumber) {
         val cleanPlate = plateNumber.trim().uppercase(Locale.US)
         if (cleanPlate.length >= 3) {
@@ -128,7 +148,8 @@ fun VehicleEntryScreen(
             isPrinting = true
             val cleanPlate = plateNumber.trim().uppercase(Locale.US)
             val nowEpoch = System.currentTimeMillis()
-            val ticketNo = "SP-" + SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(nowEpoch)) + "-" + (1000..9999).random()
+            // Deterministic real-time ticket ID (zero randomness)
+            val ticketNo = "SP-" + SimpleDateFormat("yyMMdd-HHmmss", Locale.US).format(Date(nowEpoch))
 
             coroutineScope.launch {
                 withContext(Dispatchers.IO) {
@@ -136,9 +157,10 @@ fun VehicleEntryScreen(
                         id = UUID.randomUUID().toString(),
                         ticketNumber = ticketNo,
                         siteId = "site_default_01",
+                        zoneId = selectedZone.ifBlank { null },
                         vehicleNumber = cleanPlate,
                         vehicleTypeId = selectedVehicleType,
-                        customerPhone = customerPhone.ifBlank { null },
+                        customerPhone = customerPhone.trim().ifBlank { null },
                         entryTime = nowEpoch,
                         status = "PARKED",
                         notes = matchedMember?.let { "Member Pass: ${it.memberNumber} (${it.fullName})" }
@@ -146,7 +168,8 @@ fun VehicleEntryScreen(
                     database.parkingSessionDao().insertSession(session)
                 }
 
-                onGenerateTicket(cleanPlate, selectedVehicleType, selectedZone, customerPhone)
+                // Print exact DB ticketNo & exact real-time entryTimeMillis so QR matches DB 100%
+                onGenerateTicket(ticketNo, cleanPlate, selectedVehicleType, selectedZone, customerPhone.trim(), nowEpoch)
 
                 withContext(Dispatchers.Main) {
                     isPrinting = false
@@ -162,17 +185,25 @@ fun VehicleEntryScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("Vehicle Entry", fontWeight = FontWeight.Bold)
                         Text(
-                            "Type plate & generate entry ticket",
+                            text = "Vehicle Entry",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Record entry & print QR slip",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -185,24 +216,65 @@ fun VehicleEntryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 14.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
-            // 1. Vehicle License Plate (Auto Numeric Keypad + Quick ABC Toggle)
+            // 0. Real-Time Live Entry Clock Strip
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = PrimaryBlue.copy(alpha = 0.08f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AccessTime,
+                            contentDescription = null,
+                            tint = PrimaryBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "LIVE ENTRY TIME",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryBlue
+                        )
+                    }
+                    Text(
+                        text = liveClockText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // 1. Vehicle License Plate Input Card (Auto Numeric Keypad + Clean 1-Tap Switcher)
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -210,37 +282,28 @@ fun VehicleEntryScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Vehicle License Plate *",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            text = "License Plate *",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
 
-                        // Mode Switcher: [ 123 Numeric ] vs [ ABC Text ]
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = PrimaryBlue.copy(alpha = 0.12f),
+                            color = PrimaryBlue.copy(alpha = 0.14f),
                             modifier = Modifier.clickable {
                                 isNumericKeyboard = !isNumericKeyboard
                                 keyboardController?.show()
                             }
                         ) {
-                            Row(
+                            Text(
+                                text = if (isNumericKeyboard) "🔢 123  ⇄  ABC" else "🔤 ABC  ⇄  123",
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = if (isNumericKeyboard) "🔢 123 (NUMERIC)" else "🔤 ABC (TEXT)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PrimaryBlue
-                                )
-                                Text(
-                                    text = "Tap to switch",
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryBlue,
+                                maxLines = 1
+                            )
                         }
                     }
 
@@ -250,11 +313,16 @@ fun VehicleEntryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester),
-                        placeholder = { Text("e.g. 1234 or BA 12 PA 1234") },
-                        label = { Text("Plate Number") },
-                        textStyle = MaterialTheme.typography.headlineSmall.copy(
+                        placeholder = {
+                            Text(
+                                text = "Enter vehicle number",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.titleLarge.copy(
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.5.sp
+                            letterSpacing = 1.2.sp
                         ),
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -297,17 +365,17 @@ fun VehicleEntryScreen(
                     border = CardDefaults.outlinedCardBorder()
                 ) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = PrimaryBlue,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(38.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Star, contentDescription = null, tint = Color.White)
+                                Icon(Icons.Default.Star, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                             }
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -316,8 +384,8 @@ fun VehicleEntryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "VIP MEMBER PASS DETECTED",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "VIP MEMBER PASS",
+                                    fontSize = 11.sp,
                                     color = PrimaryBlue,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -326,8 +394,8 @@ fun VehicleEntryScreen(
                                     color = SuccessGreen
                                 ) {
                                     Text(
-                                        text = "FREE PASS",
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                        text = "FREE EXIT",
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                         fontSize = 10.sp,
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold
@@ -337,19 +405,22 @@ fun VehicleEntryScreen(
                             Text(
                                 text = "${member.fullName} (${member.memberNumber})",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Valid until ${dateFormat.format(Date(member.endDate))} - 100% Zero Fee at Exit",
+                                text = "Valid until ${dateFormat.format(Date(member.endDate))}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
                             )
                         }
                     }
                 }
             }
 
-            // 3. Vehicle Type Selector
+            // 3. Vehicle Type Selector (Uniform Equal Boxes)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Vehicle Type",
@@ -364,7 +435,7 @@ fun VehicleEntryScreen(
                     chunkedVehicles.forEach { rowTypes ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             rowTypes.forEach { type ->
                                 VehicleTypeCard(
@@ -379,10 +450,10 @@ fun VehicleEntryScreen(
                 }
             }
 
-            // 4. Parking Zone Picker
+            // 4. Parking Zone Picker (Optional — tap again to clear; only shown if selected)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Parking Zone",
+                    text = "Parking Zone (Optional)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
@@ -395,15 +466,15 @@ fun VehicleEntryScreen(
                         ZoneChip(
                             label = zone,
                             isSelected = selectedZone == zone,
-                            onSelect = { selectedZone = zone },
+                            onSelect = { selectedZone = if (selectedZone == zone) "" else zone },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
 
-            // 5. Customer Phone (Optional) - Perfectly aligned
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 5. Customer Phone (Optional) - Aligned Matching Box
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "Customer Phone (Optional)",
                     style = MaterialTheme.typography.titleSmall,
@@ -414,8 +485,7 @@ fun VehicleEntryScreen(
                     value = customerPhone,
                     onValueChange = { customerPhone = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("e.g. 98XXXXXXXX") },
-                    label = { Text("Mobile Number") },
+                    placeholder = { Text("98XXXXXXXX", maxLines = 1) },
                     leadingIcon = {
                         Icon(Icons.Default.Phone, contentDescription = null, tint = PrimaryBlue)
                     },
@@ -436,7 +506,7 @@ fun VehicleEntryScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             // 6. Generate & Auto Print Button
             Button(
@@ -444,28 +514,29 @@ fun VehicleEntryScreen(
                 enabled = plateNumber.isNotBlank() && !isPrinting,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp),
+                    .height(56.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
             ) {
                 if (isPrinting) {
-                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                 } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(text = "🖨️", fontSize = 22.sp)
+                        Text(text = "🖨️", fontSize = 20.sp)
                         Text(
                             text = if (matchedMember != null) "PRINT VIP PASS ENTRY" else "GENERATE & PRINT TICKET",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }
@@ -479,7 +550,7 @@ fun VehicleTypeCard(
 ) {
     Card(
         modifier = modifier
-            .height(86.dp)
+            .height(80.dp)
             .clickable { onSelect() },
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
@@ -490,17 +561,19 @@ fun VehicleTypeCard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(8.dp),
+                .padding(horizontal = 4.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Text(text = type.icon, fontSize = 28.sp)
+            Text(text = type.icon, fontSize = 24.sp)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = type.label,
-                style = MaterialTheme.typography.labelMedium,
+                fontSize = 12.sp,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface
+                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -515,21 +588,26 @@ fun ZoneChip(
 ) {
     Surface(
         modifier = modifier
+            .height(48.dp)
             .clickable { onSelect() },
         shape = RoundedCornerShape(12.dp),
         color = if (isSelected) PrimaryBlue.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant,
         border = if (isSelected) ButtonDefaults.outlinedButtonBorder else null
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = label.replace(" - ", "\n"),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                 color = if (isSelected) PrimaryBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

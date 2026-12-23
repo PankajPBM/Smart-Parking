@@ -27,6 +27,7 @@ import com.smartparking.app.hardware.sunmi.SunmiScannerReceiver
 import com.smartparking.app.license.PbLicenseService
 import com.smartparking.app.ui.screens.dashboard.DashboardScreen
 import com.smartparking.app.ui.screens.entry.VehicleEntryScreen
+import com.smartparking.app.ui.screens.exit.ExitVehicleInfo
 import com.smartparking.app.ui.screens.exit.VehicleExitScreen
 import com.smartparking.app.ui.screens.info.DeviceAndAppInfoScreen
 import com.smartparking.app.ui.screens.license.LicenseScreen
@@ -99,46 +100,52 @@ class MainActivity : ComponentActivity() {
                     SmartParkingAppNavigation(
                         capabilities = capabilities,
                         appMetadata = appMetadata,
-                        onGenerateTicket = { plateNumber, vehicleType, zone, _ ->
-                            val timestamp = SimpleDateFormat("dd MMM yyyy hh:mm a", Locale.getDefault()).format(Date())
-                            val ticketNo = "SP-" + System.currentTimeMillis().toString().takeLast(8)
+                        onGenerateTicket = { ticketNo, plateNumber, vehicleType, zone, _, entryTimeMillis ->
+                            val entryTimestamp = SimpleDateFormat("dd MMM yyyy hh:mm:ss a", Locale.getDefault()).format(Date(entryTimeMillis))
+                            val siteTitle = when (val st = licenseService.getLicenseState()) {
+                                is PbLicenseService.LicenseState.ProActive -> st.customerName.ifBlank { "Smart Parking" }
+                                else -> "Smart Parking"
+                            }
 
                             hardwareService.autoPrintEntryTicket(
-                                siteName = "Smart Parking Terminal",
+                                siteName = siteTitle,
                                 ticketNo = ticketNo,
                                 vehicleNo = plateNumber,
                                 vehicleType = vehicleType,
-                                entryTime = timestamp,
+                                entryTime = entryTimestamp,
                                 zoneName = zone,
                                 operatorName = "Gate Operator",
-                                rateInfo = "Standard Rate"
+                                rateInfo = ""
                             ) {
                                 runOnUiThread {
                                     Toast.makeText(this@MainActivity, "Entry Ticket Printed: $ticketNo", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },
-                        onProcessExit = { ticketNumber, paymentMethod ->
-                            val timestamp = SimpleDateFormat("dd MMM yyyy hh:mm a", Locale.getDefault()).format(Date())
-                            val receiptNo = "RCP-" + System.currentTimeMillis().toString().takeLast(8)
+                        onProcessExit = { vehicleInfo, paymentMethod ->
+                            val receiptNo = "RCP-" + SimpleDateFormat("yyMMddHHmmss", Locale.US).format(Date(vehicleInfo.exitTimeMillis))
+                            val siteTitle = when (val st = licenseService.getLicenseState()) {
+                                is PbLicenseService.LicenseState.ProActive -> st.customerName.ifBlank { "Smart Parking" }
+                                else -> "Smart Parking"
+                            }
 
                             hardwareService.autoPrintExitReceipt(
-                                siteName = "Smart Parking Terminal",
+                                siteName = siteTitle,
                                 receiptNo = receiptNo,
-                                ticketNo = ticketNumber,
-                                vehicleNo = "BA 12 PA 1234",
-                                vehicleType = "CAR",
-                                entryTime = "09:42 AM",
-                                exitTime = timestamp,
-                                duration = "2h 18m",
-                                parkingFee = "120.00",
-                                discount = "0.00",
-                                totalPaid = "120.00",
+                                ticketNo = vehicleInfo.ticketNumber,
+                                vehicleNo = vehicleInfo.vehicleNumber,
+                                vehicleType = vehicleInfo.vehicleType,
+                                entryTime = vehicleInfo.entryTimeFull,
+                                exitTime = vehicleInfo.exitTimeFull,
+                                duration = vehicleInfo.duration,
+                                parkingFee = vehicleInfo.parkingFee,
+                                discount = vehicleInfo.discount,
+                                totalPaid = vehicleInfo.totalPaid,
                                 paymentMethod = paymentMethod,
                                 operatorName = "Exit Cashier"
                             ) {
                                 runOnUiThread {
-                                    Toast.makeText(this@MainActivity, "Exit Complete & Receipt Printed", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(this@MainActivity, "Exit Receipt Printed: $receiptNo", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },
@@ -218,8 +225,8 @@ class MainActivity : ComponentActivity() {
 fun SmartParkingAppNavigation(
     capabilities: DeviceCapabilities,
     appMetadata: AppMetadata,
-    onGenerateTicket: (plateNumber: String, vehicleType: String, zone: String, customerPhone: String) -> Unit,
-    onProcessExit: (ticketNumber: String, paymentMethod: String) -> Unit,
+    onGenerateTicket: (ticketNo: String, plateNumber: String, vehicleType: String, zone: String, customerPhone: String, entryTimeMillis: Long) -> Unit,
+    onProcessExit: (vehicleInfo: ExitVehicleInfo, paymentMethod: String) -> Unit,
     onTestPrinter: () -> Unit
 ) {
     val navController = rememberNavController()
@@ -244,22 +251,29 @@ fun SmartParkingAppNavigation(
             VehicleExitScreen(
                 navController = navController,
                 initialTicketNumber = "",
+                autoLaunchScanner = false,
                 onProcessExit = onProcessExit
             )
         }
         composable(
-            route = "exit?ticketNo={ticketNo}",
+            route = "exit?ticketNo={ticketNo}&autoScan={autoScan}",
             arguments = listOf(
                 navArgument("ticketNo") {
                     type = NavType.StringType
                     defaultValue = ""
+                },
+                navArgument("autoScan") {
+                    type = NavType.BoolType
+                    defaultValue = false
                 }
             )
         ) { backStackEntry ->
             val ticketNo = backStackEntry.arguments?.getString("ticketNo") ?: ""
+            val autoScan = backStackEntry.arguments?.getBoolean("autoScan") ?: false
             VehicleExitScreen(
                 navController = navController,
                 initialTicketNumber = ticketNo,
+                autoLaunchScanner = autoScan,
                 onProcessExit = onProcessExit
             )
         }

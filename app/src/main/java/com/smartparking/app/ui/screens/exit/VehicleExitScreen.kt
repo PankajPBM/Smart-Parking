@@ -1,6 +1,10 @@
 package com.smartparking.app.ui.screens.exit
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,7 +16,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -27,21 +33,29 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.navigation.NavController
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.smartparking.app.data.local.SmartParkingDatabase
 import com.smartparking.app.data.local.entity.MembershipEntity
 import com.smartparking.app.domain.settings.PosSettingsRepository
 import com.smartparking.app.domain.tariff.TariffEngine
 import com.smartparking.app.domain.tariff.TariffRepository
+import com.smartparking.app.hardware.scanner.QrCaptureActivity
 import com.smartparking.app.hardware.sunmi.SunmiScannerManager
 import com.smartparking.app.hardware.sunmi.SunmiScannerReceiver
 import com.smartparking.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -54,13 +68,18 @@ data class ExitVehicleInfo(
     val vehicleNumber: String,
     val vehicleType: String,
     val entryTimeMillis: Long,
+    val exitTimeMillis: Long,
     val entryTime: String,
     val exitTime: String,
+    val entryTimeFull: String,
+    val exitTimeFull: String,
     val duration: String,
     val durationMinutes: Long,
     val parkingFee: String,
     val discount: String,
     val totalPaid: String,
+    val zoneName: String? = null,
+    val customerPhone: String? = null,
     val membership: MembershipEntity? = null
 )
 
@@ -69,7 +88,8 @@ data class ExitVehicleInfo(
 fun VehicleExitScreen(
     navController: NavController,
     initialTicketNumber: String = "",
-    onProcessExit: (ticketNumber: String, paymentMethod: String) -> Unit = { _, _ -> }
+    autoLaunchScanner: Boolean = false,
+    onProcessExit: (vehicleInfo: ExitVehicleInfo, paymentMethod: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -90,8 +110,75 @@ fun VehicleExitScreen(
     var isCompleting by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
 
+    // Real-time ticking clock (updates every second)
+    var currentTimeMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentTimeMillis = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val liveClockText = remember(currentTimeMillis) {
+        SimpleDateFormat("dd MMM yyyy • hh:mm:ss a", Locale.getDefault()).format(Date(currentTimeMillis))
+    }
+
+    fun buildExitInfo(
+        sessionId: String,
+        ticketNumber: String,
+        vehicleNumber: String,
+        vehicleType: String,
+        entryTimeMillis: Long,
+        exitTimeMillis: Long,
+        zoneName: String?,
+        customerPhone: String?,
+        activeMember: MembershipEntity?
+    ): ExitVehicleInfo {
+        val durationMinutes = tariffEngine.calculateDuration(entryTimeMillis, exitTimeMillis)
+        val durationFormatted = tariffEngine.formatDuration(durationMinutes)
+
+        val shortFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
+        val fullFmt = SimpleDateFormat("dd MMM yyyy hh:mm:ss a", Locale.getDefault())
+        val activeTariff = TariffRepository.getInstance(context).getTariff(vehicleType)
+
+        val calcResult = tariffEngine.calculateFee(
+            durationMinutes = durationMinutes,
+            tariffConfig = activeTariff,
+            isLostTicket = false,
+            memberDiscountPercent = activeMember?.discountPercent,
+            memberInfo = activeMember?.let { "${it.planType} Pass" }
+        )
+
+        return ExitVehicleInfo(
+            sessionId = sessionId,
+            ticketNumber = ticketNumber,
+            vehicleNumber = vehicleNumber,
+            vehicleType = vehicleType,
+            entryTimeMillis = entryTimeMillis,
+            exitTimeMillis = exitTimeMillis,
+            entryTime = shortFmt.format(Date(entryTimeMillis)),
+            exitTime = shortFmt.format(Date(exitTimeMillis)),
+            entryTimeFull = fullFmt.format(Date(entryTimeMillis)),
+            exitTimeFull = fullFmt.format(Date(exitTimeMillis)),
+            duration = durationFormatted,
+            durationMinutes = durationMinutes,
+            parkingFee = calcResult.grossAmount.toPlainString(),
+            discount = calcResult.discountAmount.toPlainString(),
+            totalPaid = calcResult.netAmount.toPlainString(),
+            zoneName = zoneName?.takeIf { it.isNotBlank() },
+            customerPhone = customerPhone?.takeIf { it.isNotBlank() },
+            membership = activeMember
+        )
+    }
+
     fun lookupVehicle(queryStr: String) {
-        val clean = queryStr.trim().uppercase(Locale.US)
+        // Strip QR payload prefix like "TICKET:" or "PASS:" automatically
+        val clean = queryStr.trim()
+            .removePrefix("TICKET:")
+            .removePrefix("ticket:")
+            .removePrefix("PASS:")
+            .removePrefix("pass:")
+            .trim()
+            .uppercase(Locale.US)
         if (clean.isBlank()) return
         isSearching = true
         searchError = null
@@ -99,86 +186,125 @@ fun VehicleExitScreen(
 
         coroutineScope.launch {
             withContext(Dispatchers.IO) {
-                // Search session by ticket number or active vehicle plate
                 var session = database.parkingSessionDao().getSessionByTicketNumber(clean)
                 if (session == null || session.status != "PARKED") {
                     session = database.parkingSessionDao().getActiveSessionByVehicleNumber(clean)
                 }
-
                 if (session == null) {
                     val searchResults = database.parkingSessionDao().searchSessions(clean)
                     session = searchResults.firstOrNull { it.status == "PARKED" }
                 }
 
-                withContext(Dispatchers.Main) {
-                    isSearching = false
-                    if (session != null) {
-                        val exitTimeEpoch = System.currentTimeMillis()
-                        val durationMinutes = tariffEngine.calculateDuration(session.entryTime, exitTimeEpoch)
-                        val durationFormatted = tariffEngine.formatDuration(durationMinutes)
-
-                        val timeFormat = SimpleDateFormat("hh:mm a", Locale.getDefault())
-                        val entryTimeFormatted = timeFormat.format(Date(session.entryTime))
-                        val exitTimeFormatted = timeFormat.format(Date(exitTimeEpoch))
-
-                        // Check if vehicle has an active membership pass
-                        coroutineScope.launch(Dispatchers.IO) {
-                            val activeMember = database.membershipDao().getActiveMembershipForVehicle(session.vehicleNumber, exitTimeEpoch)
-
-                            val activeTariff = TariffRepository.getInstance(context).getTariff(session.vehicleTypeId)
-
-                            val calcResult = tariffEngine.calculateFee(
-                                durationMinutes = durationMinutes,
-                                tariffConfig = activeTariff,
-                                isLostTicket = false,
-                                memberDiscountPercent = activeMember?.discountPercent,
-                                memberInfo = activeMember?.let { "${it.planType} Pass" }
-                            )
-
-                            withContext(Dispatchers.Main) {
-                                vehicleFound = ExitVehicleInfo(
-                                    sessionId = session.id,
-                                    ticketNumber = session.ticketNumber,
-                                    vehicleNumber = session.vehicleNumber,
-                                    vehicleType = session.vehicleTypeId,
-                                    entryTimeMillis = session.entryTime,
-                                    entryTime = entryTimeFormatted,
-                                    exitTime = exitTimeFormatted,
-                                    duration = durationFormatted,
-                                    durationMinutes = durationMinutes,
-                                    parkingFee = calcResult.grossAmount.toPlainString(),
-                                    discount = calcResult.discountAmount.toPlainString(),
-                                    totalPaid = calcResult.netAmount.toPlainString(),
-                                    membership = activeMember
-                                )
-                                if (activeMember != null) {
-                                    selectedPayment = "VIP_PASS"
-                                }
-                            }
+                if (session != null) {
+                    val exitTimeEpoch = System.currentTimeMillis()
+                    val activeMember = database.membershipDao().getActiveMembershipForVehicle(session.vehicleNumber, exitTimeEpoch)
+                    val info = buildExitInfo(
+                        sessionId = session.id,
+                        ticketNumber = session.ticketNumber,
+                        vehicleNumber = session.vehicleNumber,
+                        vehicleType = session.vehicleTypeId,
+                        entryTimeMillis = session.entryTime,
+                        exitTimeMillis = exitTimeEpoch,
+                        zoneName = session.zoneId,
+                        customerPhone = session.customerPhone,
+                        activeMember = activeMember
+                    )
+                    withContext(Dispatchers.Main) {
+                        isSearching = false
+                        vehicleFound = info
+                        if (activeMember != null) {
+                            selectedPayment = "VIP_PASS"
                         }
-                    } else {
-                        searchError = "No currently parked vehicle found matching \"$clean\"."
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        isSearching = false
+                        searchError = "No parked vehicle found matching \"$clean\"."
                     }
                 }
             }
         }
     }
 
-    // 1. Reactive subscription to SUNMI hardware scanner broadcasts
+    // Keep Exit Time, Duration & Parking Fee ticking in REAL TIME while checkout is open
+    LaunchedEffect(vehicleFound?.sessionId, currentTimeMillis) {
+        val current = vehicleFound ?: return@LaunchedEffect
+        vehicleFound = buildExitInfo(
+            sessionId = current.sessionId,
+            ticketNumber = current.ticketNumber,
+            vehicleNumber = current.vehicleNumber,
+            vehicleType = current.vehicleType,
+            entryTimeMillis = current.entryTimeMillis,
+            exitTimeMillis = currentTimeMillis,
+            zoneName = current.zoneName,
+            customerPhone = current.customerPhone,
+            activeMember = current.membership
+        )
+    }
+
+    // Instant Portrait Camera QR/Barcode Scanner Launcher (100% Offline - Works on SUNMI V2/V2s/V3)
+    val qrScanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val scanned = result.contents?.trim()
+        if (!scanned.isNullOrBlank()) {
+            searchQuery = scanned.uppercase(Locale.US)
+            lookupVehicle(scanned)
+        }
+    }
+
+    fun startCameraScanner() {
+        val options = ScanOptions().apply {
+            setCaptureActivity(QrCaptureActivity::class.java)
+            setDesiredBarcodeFormats(ScanOptions.ALL_CODE_TYPES)
+            setPrompt("Scan Parking Ticket QR or Barcode")
+            setCameraId(0) // Rear camera
+            setBeepEnabled(true)
+            setBarcodeImageEnabled(false)
+            setOrientationLocked(true)
+        }
+        qrScanLauncher.launch(options)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startCameraScanner()
+        } else {
+            Toast.makeText(context, "Camera permission is required to scan ticket QR codes.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun launchCameraQrScan() {
+        val hasCameraPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasCameraPerm) {
+            startCameraScanner()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    // 1. Reactive subscription to SUNMI physical side-button scanner broadcasts (works alongside camera)
     LaunchedEffect(Unit) {
         SunmiScannerReceiver.scanFlow.collect { result ->
             if (result.data.isNotBlank()) {
-                searchQuery = result.data
+                searchQuery = result.data.uppercase(Locale.US)
                 lookupVehicle(result.data)
             }
         }
     }
 
-    // 2. Auto-load initial ticket if passed from navigation
-    LaunchedEffect(initialTicketNumber) {
+    // 2. Auto-load initial ticket OR auto-open camera scanner if navigated via quick scan button
+    LaunchedEffect(initialTicketNumber, autoLaunchScanner) {
         if (initialTicketNumber.isNotBlank()) {
             searchQuery = initialTicketNumber
             lookupVehicle(initialTicketNumber)
+        } else if (autoLaunchScanner) {
+            delay(150)
+            launchCameraQrScan()
         }
     }
 
@@ -195,17 +321,25 @@ fun VehicleExitScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("Vehicle Exit & Billing", fontWeight = FontWeight.Bold)
                         Text(
-                            "Scan ticket or search plate",
+                            text = "Vehicle Exit & Billing",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Scan ticket QR or search plate",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -218,79 +352,128 @@ fun VehicleExitScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 14.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Spacer(modifier = Modifier.height(2.dp))
 
+            // 0. Real-Time Live Exit Clock Strip
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = SuccessGreen.copy(alpha = 0.08f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AccessTime,
+                            contentDescription = null,
+                            tint = SuccessGreen,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "LIVE EXIT TIME",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SuccessGreen
+                        )
+                    }
+                    Text(
+                        text = liveClockText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                }
+            }
+
             if (vehicleFound == null) {
-                // 1. Scan Ticket / QR Section (Hardware Trigger)
+                // 1. Instant Camera QR Scanner Card
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            // Trigger physical laser or camera scanner on SUNMI
-                            scannerManager.triggerScan()
-                            Toast.makeText(context, "Scanner triggered. Scan ticket QR code.", Toast.LENGTH_SHORT).show()
-                        },
+                        .clickable { launchCameraQrScan() },
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = PrimaryBlue.copy(alpha = 0.08f)),
-                    border = CardDefaults.outlinedCardBorder()
+                    colors = CardDefaults.cardColors(containerColor = PrimaryBlue),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(24.dp),
+                            .padding(horizontal = 18.dp, vertical = 22.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = PrimaryBlue.copy(alpha = 0.15f),
-                            modifier = Modifier.size(64.dp)
+                            color = Color.White.copy(alpha = 0.18f),
+                            modifier = Modifier.size(60.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.QrCodeScanner,
                                     contentDescription = "Scan QR",
-                                    modifier = Modifier.size(36.dp),
-                                    tint = PrimaryBlue
+                                    modifier = Modifier.size(34.dp),
+                                    tint = Color.White
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Scan Ticket Barcode / QR",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = "Tap to Scan Ticket QR Code",
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = PrimaryBlue
+                            color = Color.White,
+                            maxLines = 1
                         )
-                        Text(
-                            text = "SUNMI hardware scanner listening • Tap to trigger beam",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CameraAlt,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Opens instant camera scanner • Side laser also active",
+                                fontSize = 12.sp,
+                                color = Color.White.copy(alpha = 0.85f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                // 2. Manual Search Box - Perfectly Aligned
+                // 2. Manual Search Box — Pixel-Perfect Height Alignment (56.dp input + 56.dp button)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Search by Ticket No or License Plate",
+                            text = "Or Search by Plate / Ticket Number",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -303,9 +486,16 @@ fun VehicleExitScreen(
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it.uppercase() },
-                                modifier = Modifier.weight(1f),
-                                label = { Text("Ticket or Plate Number") },
-                                placeholder = { Text("e.g. SP-2026... or 1234") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(56.dp),
+                                placeholder = {
+                                    Text(
+                                        text = "Plate or SP-...",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 leadingIcon = {
                                     Icon(Icons.Default.Search, contentDescription = null, tint = PrimaryBlue)
                                 },
@@ -333,15 +523,18 @@ fun VehicleExitScreen(
 
                             Button(
                                 onClick = { lookupVehicle(searchQuery) },
-                                modifier = Modifier.height(56.dp),
+                                modifier = Modifier
+                                    .height(56.dp)
+                                    .widthIn(min = 82.dp),
                                 shape = RoundedCornerShape(12.dp),
                                 enabled = searchQuery.isNotBlank() && !isSearching,
-                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
+                                contentPadding = PaddingValues(horizontal = 14.dp)
                             ) {
                                 if (isSearching) {
-                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp))
+                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                                 } else {
-                                    Text("FIND", fontWeight = FontWeight.Bold)
+                                    Text("FIND", fontWeight = FontWeight.Bold, maxLines = 1)
                                 }
                             }
                         }
@@ -354,7 +547,7 @@ fun VehicleExitScreen(
                             ) {
                                 Text(
                                     text = err,
-                                    modifier = Modifier.padding(12.dp),
+                                    modifier = Modifier.padding(10.dp),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = ErrorRed,
                                     fontWeight = FontWeight.SemiBold
@@ -376,7 +569,7 @@ fun VehicleExitScreen(
                         border = CardDefaults.outlinedCardBorder()
                     ) {
                         Row(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -384,14 +577,16 @@ fun VehicleExitScreen(
                             Column {
                                 Text(
                                     text = "VIP MEMBER PASS APPLIED",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 11.sp,
                                     color = SuccessGreen,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = "${member.fullName} - ${member.planType.replace("_", " ")}",
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = "100% Free Parking Exit Waived",
@@ -403,10 +598,10 @@ fun VehicleExitScreen(
                     }
                 }
 
-                // Vehicle Details Card
+                // Vehicle Details Card (Real-time ticking Exit Time & Duration)
                 VehicleExitDetailsCard(vehicle = vehicle)
 
-                // Payment Method Selector
+                // Payment Method Selector (Uniform Equal Boxes)
                 PaymentMethodSection(
                     selectedMethod = selectedPayment,
                     isMemberPass = vehicle.membership != null,
@@ -427,7 +622,7 @@ fun VehicleExitScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -444,7 +639,7 @@ fun VehicleExitScreen(
                                     bitmap = qrBitmap.asImageBitmap(),
                                     contentDescription = "Merchant Payment QR",
                                     modifier = Modifier
-                                        .size(190.dp)
+                                        .size(185.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(Color.White)
                                         .padding(8.dp)
@@ -452,7 +647,7 @@ fun VehicleExitScreen(
                             } else {
                                 Box(
                                     modifier = Modifier
-                                        .size(160.dp)
+                                        .size(150.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(Color.White)
                                         .border(1.dp, Color.LightGray, RoundedCornerShape(8.dp)),
@@ -465,7 +660,7 @@ fun VehicleExitScreen(
                                         Icon(
                                             imageVector = Icons.Default.QrCodeScanner,
                                             contentDescription = null,
-                                            modifier = Modifier.size(54.dp),
+                                            modifier = Modifier.size(48.dp),
                                             tint = PrimaryBlue
                                         )
                                         Text(
@@ -478,15 +673,19 @@ fun VehicleExitScreen(
                             }
 
                             val qrNote = remember { posSettingsRepo.getQrNote() }
-                            Text(
-                                text = qrNote,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (qrNote.isNotBlank()) {
+                                Text(
+                                    text = qrNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
 
+                // Bottom Action Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -498,35 +697,49 @@ fun VehicleExitScreen(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(56.dp),
+                            .height(54.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("CANCEL", fontWeight = FontWeight.Bold)
+                        Text("CANCEL", fontWeight = FontWeight.Bold, maxLines = 1)
                     }
 
                     Button(
                         onClick = {
                             isCompleting = true
+                            val finalExitEpoch = System.currentTimeMillis()
+                            val finalInfo = buildExitInfo(
+                                sessionId = vehicle.sessionId,
+                                ticketNumber = vehicle.ticketNumber,
+                                vehicleNumber = vehicle.vehicleNumber,
+                                vehicleType = vehicle.vehicleType,
+                                entryTimeMillis = vehicle.entryTimeMillis,
+                                exitTimeMillis = finalExitEpoch,
+                                zoneName = vehicle.zoneName,
+                                customerPhone = vehicle.customerPhone,
+                                activeMember = vehicle.membership
+                            )
+
                             coroutineScope.launch {
                                 withContext(Dispatchers.IO) {
-                                    val session = database.parkingSessionDao().getSessionById(vehicle.sessionId)
+                                    val session = database.parkingSessionDao().getSessionById(finalInfo.sessionId)
                                     session?.let { s ->
                                         val updated = s.copy(
                                             status = "EXITED",
-                                            exitTime = System.currentTimeMillis(),
-                                            durationMinutes = vehicle.durationMinutes.toInt(),
-                                            grossAmount = vehicle.parkingFee,
-                                            discountAmount = vehicle.discount,
-                                            netAmount = vehicle.totalPaid,
-                                            paymentStatus = if (vehicle.totalPaid == "0.00") "WAIVED" else "PAID",
+                                            exitTime = finalExitEpoch,
+                                            durationMinutes = finalInfo.durationMinutes.toInt(),
+                                            grossAmount = finalInfo.parkingFee,
+                                            discountAmount = finalInfo.discount,
+                                            netAmount = finalInfo.totalPaid,
+                                            paymentStatus = if (finalInfo.totalPaid == "0.00") "WAIVED" else "PAID",
                                             paymentMethod = selectedPayment,
-                                            updatedAt = System.currentTimeMillis()
+                                            updatedAt = finalExitEpoch
                                         )
                                         database.parkingSessionDao().updateSession(updated)
                                     }
                                 }
 
-                                onProcessExit(vehicle.ticketNumber, selectedPayment)
+                                // Print REAL vehicle info, REAL entry/exit time, REAL duration & fee!
+                                onProcessExit(finalInfo, selectedPayment)
 
                                 withContext(Dispatchers.Main) {
                                     isCompleting = false
@@ -538,23 +751,25 @@ fun VehicleExitScreen(
                         enabled = !isCompleting,
                         modifier = Modifier
                             .weight(2f)
-                            .height(56.dp),
+                            .height(54.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (vehicle.membership != null) PrimaryBlue else SuccessGreen
                         )
                     ) {
                         if (isCompleting) {
-                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                         } else {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = null)
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = if (vehicle.membership != null) "PASS EXIT & RECEIPT" else "PAY & PRINT RECEIPT",
-                                    fontWeight = FontWeight.Bold
+                                    text = if (vehicle.membership != null) "PASS EXIT" else "PAY & PRINT",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -562,7 +777,7 @@ fun VehicleExitScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }
@@ -571,14 +786,14 @@ fun VehicleExitScreen(
 fun VehicleExitDetailsCard(vehicle: ExitVehicleInfo) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -586,18 +801,25 @@ fun VehicleExitDetailsCard(vehicle: ExitVehicleInfo) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = vehicle.vehicleNumber,
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "Ticket: ${vehicle.ticketNumber}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -606,9 +828,10 @@ fun VehicleExitDetailsCard(vehicle: ExitVehicleInfo) {
                     Text(
                         text = vehicle.vehicleType,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelMedium,
+                        fontSize = 11.sp,
                         color = PrimaryBlue,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
             }
@@ -619,29 +842,70 @@ fun VehicleExitDetailsCard(vehicle: ExitVehicleInfo) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
-                    Text(text = "Entry Time", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                    Text(text = vehicle.entryTime, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
+                    Text(text = "Entry Time", fontSize = 11.sp, color = TextSecondary, maxLines = 1)
+                    Text(
+                        text = vehicle.entryTime,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 }
-                Column {
-                    Text(text = "Exit Time", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                    Text(text = vehicle.exitTime, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(text = "Exit Time (Live)", fontSize = 11.sp, color = TextSecondary, maxLines = 1)
+                    Text(
+                        text = vehicle.exitTime,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SuccessGreen,
+                        maxLines = 1
+                    )
                 }
-                Column {
-                    Text(text = "Duration", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                    Text(text = vehicle.duration, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = PrimaryBlue)
+                Column(modifier = Modifier.weight(0.85f), horizontalAlignment = Alignment.End) {
+                    Text(text = "Duration", fontSize = 11.sp, color = TextSecondary, maxLines = 1)
+                    Text(
+                        text = vehicle.duration,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryBlue,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // Only display entered optional details (never random/placeholder values)
+            if (!vehicle.zoneName.isNullOrBlank() || !vehicle.customerPhone.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    vehicle.zoneName?.let { z ->
+                        Text(
+                            text = "Zone: $z",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    vehicle.customerPhone?.let { ph ->
+                        Text(
+                            text = "Phone: $ph",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
 
             HorizontalDivider()
 
-            // Financial Breakdown
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(text = "Gross Parking Fee", style = MaterialTheme.typography.bodyMedium)
-                Text(text = "NPR ${vehicle.parkingFee}", style = MaterialTheme.typography.bodyMedium)
+                Text(text = "NPR ${vehicle.parkingFee}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             }
 
             if (vehicle.discount != "0.00") {
@@ -666,7 +930,7 @@ fun VehicleExitDetailsCard(vehicle: ExitVehicleInfo) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "TOTAL DUE", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(text = "TOTAL DUE", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
                         text = "NPR ${vehicle.totalPaid}",
                         fontWeight = FontWeight.Bold,
@@ -693,27 +957,50 @@ fun PaymentMethodSection(
             fontWeight = FontWeight.Bold
         )
 
+        val allMethods = if (isMemberPass) {
+            listOf(Triple("VIP_PASS", "👑", "VIP Pass"), Triple("CASH", "💵", "Cash"))
+        } else {
+            listOf(Triple("CASH", "💵", "Cash"), Triple("QR_ONLINE", "📱", "QR Pay"), Triple("CARD", "💳", "Card"))
+        }
+
+        val activeMethods = allMethods.filter { (id, _, _) ->
+            enabledMethods.contains(id) || (isMemberPass && id == "VIP_PASS")
+        }.ifEmpty { listOf(Triple("CASH", "💵", "Cash")) }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val allMethods = if (isMemberPass) {
-                listOf("VIP_PASS" to "👑 Member Pass", "CASH" to "💵 Cash")
-            } else {
-                listOf("CASH" to "💵 Cash", "QR_ONLINE" to "📱 QR Pay", "CARD" to "💳 Card")
-            }
-
-            val activeMethods = allMethods.filter { (id, _) ->
-                enabledMethods.contains(id) || (isMemberPass && id == "VIP_PASS")
-            }.ifEmpty { listOf("CASH" to "💵 Cash") }
-
-            activeMethods.forEach { (methodId, label) ->
-                FilterChip(
-                    selected = selectedMethod == methodId,
-                    onClick = { onMethodSelected(methodId) },
-                    label = { Text(label, fontWeight = if (selectedMethod == methodId) FontWeight.Bold else FontWeight.Normal) },
-                    modifier = Modifier.weight(1f)
-                )
+            activeMethods.forEach { (methodId, icon, label) ->
+                val isSelected = selectedMethod == methodId
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp)
+                        .clickable { onMethodSelected(methodId) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSelected) PrimaryBlue else MaterialTheme.colorScheme.surface,
+                    border = if (isSelected) null else CardDefaults.outlinedCardBorder()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(text = icon, fontSize = 16.sp)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = label,
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                            color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }
