@@ -96,7 +96,6 @@ fun VehicleExitScreen(
     val database = remember { SmartParkingDatabase.getInstance(context) }
     val tariffEngine = remember { TariffEngine() }
     val posSettingsRepo = remember { PosSettingsRepository.getInstance(context) }
-    val scannerManager = remember { SunmiScannerManager(context) }
     val keyboardController = LocalSoftwareKeyboardController.current
 
     val enabledPaymentMethods = remember { posSettingsRepo.getEnabledPaymentMethods() }
@@ -479,7 +478,9 @@ fun VehicleExitScreen(
                         )
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -488,10 +489,11 @@ fun VehicleExitScreen(
                                 onValueChange = { searchQuery = it.uppercase() },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(56.dp),
+                                    .heightIn(min = 54.dp),
                                 placeholder = {
                                     Text(
-                                        text = "Plate or SP-...",
+                                        text = "Plate or Ticket No",
+                                        fontSize = 14.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -524,8 +526,8 @@ fun VehicleExitScreen(
                             Button(
                                 onClick = { lookupVehicle(searchQuery) },
                                 modifier = Modifier
-                                    .height(56.dp)
-                                    .widthIn(min = 82.dp),
+                                    .fillMaxHeight()
+                                    .widthIn(min = 78.dp),
                                 shape = RoundedCornerShape(12.dp),
                                 enabled = searchQuery.isNotBlank() && !isSearching,
                                 colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
@@ -534,7 +536,7 @@ fun VehicleExitScreen(
                                 if (isSearching) {
                                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                                 } else {
-                                    Text("FIND", fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("FIND", fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
                                 }
                             }
                         }
@@ -838,38 +840,56 @@ fun VehicleExitDetailsCard(vehicle: ExitVehicleInfo) {
 
             HorizontalDivider()
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-                    Text(text = "Entry Time", fontSize = 11.sp, color = TextSecondary, maxLines = 1)
+            // Real-time aligned timing rows (generous width — zero text wrapping or clipping)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = "Entry Time", fontSize = 13.sp, color = TextSecondary)
                     Text(
                         text = vehicle.entryTime,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
                         maxLines = 1
                     )
                 }
-                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(text = "Exit Time (Live)", fontSize = 11.sp, color = TextSecondary, maxLines = 1)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = "Exit Time (Live)", fontSize = 13.sp, color = TextSecondary)
                     Text(
                         text = vehicle.exitTime,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
                         color = SuccessGreen,
                         maxLines = 1
                     )
                 }
-                Column(modifier = Modifier.weight(0.85f), horizontalAlignment = Alignment.End) {
-                    Text(text = "Duration", fontSize = 11.sp, color = TextSecondary, maxLines = 1)
-                    Text(
-                        text = vehicle.duration,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = PrimaryBlue,
-                        maxLines = 1
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = "Duration", fontSize = 13.sp, color = TextSecondary)
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = PrimaryBlue.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            text = vehicle.duration,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryBlue,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
 

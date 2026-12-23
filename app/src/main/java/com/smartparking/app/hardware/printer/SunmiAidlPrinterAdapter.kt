@@ -238,65 +238,68 @@ class SunmiAidlPrinterAdapter(
         return@withContext suspendCancellableCoroutine<PrintResult> { continuation ->
             try {
                 val is80mm = capabilities.paperWidth == PaperWidth.WIDTH_80MM
-                val divider = if (is80mm) "================================================" else "--------------------------------"
+                val divider = if (is80mm) "================================================" else "================================"
 
                 // 1. Transaction buffer management: wipe any stuck jobs
                 try { service.enterPrinterBuffer(true) } catch (_: Exception) {}
 
-                // 2. Initialize printer formatting
+                // 2. Initialize printer formatting & enable crisp dark bold typography
                 service.printerInit(noOpCallback)
-
-                // 3. Header
-                service.setAlignment(1, noOpCallback) // Center
-                service.setFontSize(if (is80mm) 32f else 26f, noOpCallback)
                 setBold(service, true)
-                service.printText("PB SMART PARKING\n", noOpCallback)
-                setBold(service, false)
 
-                service.setFontSize(if (is80mm) 22f else 18f, noOpCallback)
-                service.printText("$siteName\n", noOpCallback)
+                // 3. Header (Extra bold & large for maximum clarity on thermal paper)
+                service.setAlignment(1, noOpCallback) // Center
+                service.setFontSize(if (is80mm) 36f else 30f, noOpCallback)
+                service.printText("PB SMART PARKING\n", noOpCallback)
+
+                service.setFontSize(if (is80mm) 26f else 22f, noOpCallback)
+                if (siteName.isNotBlank()) {
+                    service.printText("$siteName\n", noOpCallback)
+                }
                 service.printText("ENTRY PASS\n", noOpCallback)
+                service.setFontSize(if (is80mm) 22f else 20f, noOpCallback)
                 service.printText("$divider\n", noOpCallback)
 
-                // 4. Ticket Details
-                service.setAlignment(0, noOpCallback) // Left
-                service.setFontSize(if (is80mm) 24f else 20f, noOpCallback)
-                setBold(service, true)
-                service.printText("TICKET : $ticketNo\n", noOpCallback)
-                service.printText("VEHICLE: $vehicleNo\n", noOpCallback)
-                setBold(service, false)
+                // 4. Prominent Vehicle Plate & Ticket Details (All Bold & Dark)
+                service.setAlignment(1, noOpCallback) // Center Vehicle Plate boldly
+                service.setFontSize(if (is80mm) 34f else 28f, noOpCallback)
+                service.printText("$vehicleNo\n", noOpCallback)
 
+                service.setAlignment(0, noOpCallback) // Left
+                service.setFontSize(if (is80mm) 24f else 22f, noOpCallback)
+                service.printText("TICKET : $ticketNo\n", noOpCallback)
                 service.printText("TYPE   : $vehicleType\n", noOpCallback)
                 if (zoneName.isNotBlank()) {
                     service.printText("ZONE   : $zoneName\n", noOpCallback)
                 }
                 service.printText("ENTRY  : $entryTime\n", noOpCallback)
-                service.printText("OPERATOR: $operatorName\n", noOpCallback)
+                service.printText("STAFF  : $operatorName\n", noOpCallback)
+
+                service.setFontSize(if (is80mm) 22f else 20f, noOpCallback)
                 service.printText("$divider\n", noOpCallback)
 
                 // 5. Tariff info (only if provided)
                 if (rateInfo.isNotBlank()) {
-                    service.setFontSize(16f, noOpCallback)
+                    service.setFontSize(20f, noOpCallback)
                     service.printText("Rate: $rateInfo\n", noOpCallback)
                     service.printText("$divider\n", noOpCallback)
                 }
 
-                // 6. QR Code
+                // 6. High-Contrast QR Code (Size 7/9, High Error Correction Level 3)
                 service.setAlignment(1, noOpCallback) // Center
-                service.printQRCode("TICKET:$ticketNo", if (is80mm) 8 else 6, 2, noOpCallback)
-                service.printText("\nScan QR at Exit Counter\n", noOpCallback)
-                service.printText("Lost Ticket Fee Applies\n", noOpCallback)
+                service.printQRCode("TICKET:$ticketNo", if (is80mm) 9 else 7, 3, noOpCallback)
+                service.setFontSize(if (is80mm) 22f else 20f, noOpCallback)
+                service.printText("\nSCAN QR AT EXIT COUNTER\n", noOpCallback)
+                service.printText("Keep Ticket Safe\n", noOpCallback)
                 service.printText("$divider\n", noOpCallback)
 
                 // 7. Feed paper
-                service.lineWrap(if (is80mm) 4 else 4, noOpCallback)
+                service.lineWrap(4, noOpCallback)
                 if (is80mm) {
                     try { service.cutPaper(noOpCallback) } catch (_: Exception) {}
                 }
 
-                // 8. CRITICAL FOR V3 & V2 UNIVERSALITY:
-                // commitPrinterBuffer forces V3 hardware to burn buffered content.
-                // Wrapped in try-catch so V2 executes seamlessly.
+                // 8. Commit and flush buffer (V3 & V2 universal)
                 try { service.commitPrinterBuffer() } catch (_: Exception) {}
                 try { service.exitPrinterBuffer(true) } catch (_: Exception) {}
 
@@ -332,61 +335,66 @@ class SunmiAidlPrinterAdapter(
         return@withContext suspendCancellableCoroutine<PrintResult> { continuation ->
             try {
                 val is80mm = capabilities.paperWidth == PaperWidth.WIDTH_80MM
-                val divider = if (is80mm) "================================================" else "--------------------------------"
+                val divider = if (is80mm) "================================================" else "================================"
 
                 // 1. Transaction buffer management
                 try { service.enterPrinterBuffer(true) } catch (_: Exception) {}
 
-                // 2. Initialize formatting
+                // 2. Initialize formatting & enable bold dark print across receipt
                 service.printerInit(noOpCallback)
+                setBold(service, true)
 
                 // 3. Header
                 service.setAlignment(1, noOpCallback)
-                service.setFontSize(if (is80mm) 32f else 26f, noOpCallback)
-                setBold(service, true)
+                service.setFontSize(if (is80mm) 36f else 30f, noOpCallback)
                 service.printText("PB SMART PARKING\n", noOpCallback)
-                setBold(service, false)
 
-                service.setFontSize(18f, noOpCallback)
-                service.printText("$siteName\n", noOpCallback)
-                service.printText("OFFICIAL RECEIPT\n", noOpCallback)
-                service.printText("Receipt #: $receiptNo\n", noOpCallback)
-                service.printText("$divider\n", noOpCallback)
-
-                // 4. Details
-                service.setAlignment(0, noOpCallback)
-                service.setFontSize(20f, noOpCallback)
-                service.printText("Ticket   : $ticketNo\n", noOpCallback)
-                setBold(service, true)
-                service.printText("Vehicle  : $vehicleNo ($vehicleType)\n", noOpCallback)
-                setBold(service, false)
-                service.printText("Entry    : $entryTime\n", noOpCallback)
-                service.printText("Exit     : $exitTime\n", noOpCallback)
-                service.printText("Duration : $duration\n", noOpCallback)
-                service.printText("$divider\n", noOpCallback)
-
-                // 5. Payment details
-                service.setAlignment(2, noOpCallback) // Right
-                service.printText("Parking Fee : NPR $parkingFee\n", noOpCallback)
-                if (discount.isNotEmpty() && discount != "0.00") {
-                    service.printText("Discount    : -NPR $discount\n", noOpCallback)
+                service.setFontSize(if (is80mm) 24f else 22f, noOpCallback)
+                if (siteName.isNotBlank()) {
+                    service.printText("$siteName\n", noOpCallback)
                 }
-                setBold(service, true)
-                service.setFontSize(24f, noOpCallback)
-                service.printText("TOTAL PAID  : NPR $totalPaid\n", noOpCallback)
-                setBold(service, false)
-                service.setFontSize(18f, noOpCallback)
-                service.printText("Payment Mode: $paymentMethod\n", noOpCallback)
+                service.printText("OFFICIAL RECEIPT\n", noOpCallback)
+                service.setFontSize(20f, noOpCallback)
+                service.printText("RCP: $receiptNo\n", noOpCallback)
+                service.printText("$divider\n", noOpCallback)
+
+                // 4. Vehicle & Real-Time Duration Details (All Bold & Crisp)
+                service.setAlignment(1, noOpCallback)
+                service.setFontSize(if (is80mm) 32f else 28f, noOpCallback)
+                service.printText("$vehicleNo\n", noOpCallback)
+
+                service.setAlignment(0, noOpCallback)
+                service.setFontSize(if (is80mm) 24f else 22f, noOpCallback)
+                service.printText("TICKET  : $ticketNo\n", noOpCallback)
+                service.printText("TYPE    : $vehicleType\n", noOpCallback)
+                service.printText("ENTRY   : $entryTime\n", noOpCallback)
+                service.printText("EXIT    : $exitTime\n", noOpCallback)
+                service.printText("DURATION: $duration\n", noOpCallback)
+                service.setFontSize(20f, noOpCallback)
+                service.printText("$divider\n", noOpCallback)
+
+                // 5. Payment Details (Extra Bold Total)
+                service.setAlignment(2, noOpCallback) // Right
+                service.setFontSize(if (is80mm) 24f else 22f, noOpCallback)
+                service.printText("FEE      : NPR $parkingFee\n", noOpCallback)
+                if (discount.isNotEmpty() && discount != "0.00") {
+                    service.printText("DISCOUNT : -NPR $discount\n", noOpCallback)
+                }
+                service.setFontSize(if (is80mm) 30f else 26f, noOpCallback)
+                service.printText("PAID: NPR $totalPaid\n", noOpCallback)
+
+                service.setFontSize(if (is80mm) 22f else 20f, noOpCallback)
+                service.printText("MODE: $paymentMethod\n", noOpCallback)
                 service.printText("$divider\n", noOpCallback)
 
                 // 6. Footer
                 service.setAlignment(1, noOpCallback)
-                service.printText("Cashier: $operatorName\n", noOpCallback)
-                service.printText("Thank you for parking with us!\n", noOpCallback)
-                service.printText("Drive Safely\n", noOpCallback)
+                service.setFontSize(20f, noOpCallback)
+                service.printText("CASHIER: $operatorName\n", noOpCallback)
+                service.printText("Thank You! Drive Safely\n", noOpCallback)
 
                 // 7. Feed and cut
-                service.lineWrap(if (is80mm) 4 else 4, noOpCallback)
+                service.lineWrap(4, noOpCallback)
                 if (is80mm) {
                     try { service.cutPaper(noOpCallback) } catch (_: Exception) {}
                 }
@@ -425,45 +433,45 @@ class SunmiAidlPrinterAdapter(
         return@withContext suspendCancellableCoroutine<PrintResult> { continuation ->
             try {
                 val is80mm = capabilities.paperWidth == PaperWidth.WIDTH_80MM
-                val divider = if (is80mm) "================================================" else "--------------------------------"
+                val divider = if (is80mm) "================================================" else "================================"
 
-                // 1. Enter buffer
+                // 1. Enter buffer & enable bold dark text
                 try { service.enterPrinterBuffer(true) } catch (_: Exception) {}
                 service.printerInit(noOpCallback)
+                setBold(service, true)
 
                 // 2. Header
                 service.setAlignment(1, noOpCallback)
-                service.setFontSize(if (is80mm) 32f else 26f, noOpCallback)
-                setBold(service, true)
+                service.setFontSize(if (is80mm) 34f else 28f, noOpCallback)
                 service.printText("VIP MEMBERSHIP PASS\n", noOpCallback)
-                setBold(service, false)
 
-                service.setFontSize(18f, noOpCallback)
-                service.printText("$siteName\n", noOpCallback)
+                service.setFontSize(if (is80mm) 24f else 22f, noOpCallback)
+                if (siteName.isNotBlank()) {
+                    service.printText("$siteName\n", noOpCallback)
+                }
                 service.printText("PB SMART PARKING\n", noOpCallback)
+                service.setFontSize(20f, noOpCallback)
                 service.printText("$divider\n", noOpCallback)
 
                 // 3. Member QR code
                 service.setAlignment(1, noOpCallback)
-                service.printQRCode(memberNo, 6, 2, noOpCallback)
+                service.printQRCode(memberNo, if (is80mm) 8 else 7, 3, noOpCallback)
                 service.printText("\n", noOpCallback)
 
-                // 4. Details
+                // 4. Details (All Bold & Crisp)
                 service.setAlignment(0, noOpCallback)
-                service.setFontSize(20f, noOpCallback)
-                setBold(service, true)
+                service.setFontSize(if (is80mm) 24f else 22f, noOpCallback)
                 service.printText("PASS NO : $memberNo\n", noOpCallback)
                 service.printText("MEMBER  : $memberName\n", noOpCallback)
                 service.printText("VEHICLE : $vehicleNo\n", noOpCallback)
-                setBold(service, false)
-
                 service.printText("TYPE    : $vehicleType\n", noOpCallback)
-                service.printText("PHONE   : $phone\n", noOpCallback)
+                if (phone.isNotBlank()) {
+                    service.printText("PHONE   : $phone\n", noOpCallback)
+                }
                 service.printText("PLAN    : $planType\n", noOpCallback)
                 service.printText("VALID   : $validFrom\n", noOpCallback)
-                setBold(service, true)
                 service.printText("EXPIRES : $validUntil\n", noOpCallback)
-                setBold(service, false)
+                service.setFontSize(20f, noOpCallback)
                 service.printText("$divider\n", noOpCallback)
 
                 // 5. Fee Info

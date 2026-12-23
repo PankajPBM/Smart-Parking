@@ -119,20 +119,20 @@ fun MembershipScreen(
         ) {
             Spacer(modifier = Modifier.height(2.dp))
 
-            // 1. Metric Overview Counters
+            // 1. Metric Overview Counters (Uniform Equal-Height Boxes)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricChip(
                     modifier = Modifier.weight(1f),
-                    title = "Total Passes",
+                    title = "Total",
                     value = totalMembers.toString(),
                     color = PrimaryBlue
                 )
                 MetricChip(
                     modifier = Modifier.weight(1f),
-                    title = "Active Passes",
+                    title = "Active",
                     value = activeMembersCount.toString(),
                     color = SuccessGreen
                 )
@@ -514,18 +514,32 @@ fun MetricChip(
     color: Color
 ) {
     Card(
-        modifier = modifier,
+        modifier = modifier.height(76.dp),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.1f))
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Text(text = value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = color)
-            Text(text = title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = value,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                color = color,
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = title,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
         }
     }
 }

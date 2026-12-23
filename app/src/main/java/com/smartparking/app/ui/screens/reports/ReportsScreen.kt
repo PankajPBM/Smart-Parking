@@ -93,27 +93,27 @@ fun ReportsScreen(
         ) {
             Spacer(modifier = Modifier.height(2.dp))
 
-            // Summary Metrics
+            // Summary Metrics (Uniform Equal-Width & Equal-Height Cards)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricSummaryCard(
                     modifier = Modifier.weight(1f),
-                    title = "Parked Now",
+                    title = "Parked",
                     value = currentlyParked.toString(),
                     color = PrimaryBlue
                 )
                 MetricSummaryCard(
                     modifier = Modifier.weight(1f),
-                    title = "Exited Total",
+                    title = "Exited",
                     value = totalExited.toString(),
                     color = SuccessGreen
                 )
                 MetricSummaryCard(
-                    modifier = Modifier.weight(1.2f),
-                    title = "Revenue (NPR)",
-                    value = "%.0f".format(totalRevenue),
+                    modifier = Modifier.weight(1f),
+                    title = "Revenue",
+                    value = "Rs ${"%.0f".format(totalRevenue)}",
                     color = AmberWarning
                 )
             }
@@ -332,18 +332,33 @@ fun MetricSummaryCard(
     color: Color
 ) {
     Card(
-        modifier = modifier,
+        modifier = modifier.height(76.dp),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.1f))
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Text(text = value, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = color)
-            Text(text = title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = value,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = color,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = title,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
         }
     }
 }
