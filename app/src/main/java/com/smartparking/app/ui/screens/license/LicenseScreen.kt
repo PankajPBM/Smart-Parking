@@ -149,12 +149,6 @@ fun LicenseScreen(
                         fontWeight = FontWeight.Bold
                     )
 
-                    Text(
-                        text = "Enter the license key issued by PB Systems to activate full perpetual or subscription access.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
                     OutlinedTextField(
                         value = inputKey,
                         onValueChange = { inputKey = it.uppercase() },
@@ -247,11 +241,6 @@ fun LicenseScreen(
                                 color = ErrorRed
                             )
                         }
-                        Text(
-                            text = "Syncs today's shift data to cloud and releases this terminal's license seat so you can activate another SUNMI device. Requires your Client Portal password.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         OutlinedButton(
                             onClick = {
                                 deactivatePassword = ""
@@ -285,7 +274,7 @@ fun LicenseScreen(
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "Enter your Smart Parking Client Portal password (parking.devika77.com.np) to sync final data and free this terminal seat.",
+                                text = "Enter your account password to deactivate this terminal.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             OutlinedTextField(
@@ -294,7 +283,7 @@ fun LicenseScreen(
                                     deactivatePassword = it
                                     deactivateError = null
                                 },
-                                label = { Text("Client Portal Password") },
+                                label = { Text("Account Password") },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -367,14 +356,9 @@ fun LicenseScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Need a License or Support?",
+                        text = "Need Support?",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Contact PB Tech Zone for official licensing keys, renewals, or device migrations.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     Row(
@@ -594,12 +578,6 @@ fun MachineIdCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-
-            Text(
-                text = "This hardware ID uniquely locks your license and 1-year trial to this physical device.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }
@@ -644,7 +622,7 @@ fun PbLicenseRegistryCard(
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
-                        text = "PB License Registry Record",
+                        text = "License Details",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -672,12 +650,6 @@ fun PbLicenseRegistryCard(
                 }
             }
 
-            Text(
-                text = "Official deployment & licensing metadata registered in PB Central License Authority.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
             // Details Table matching PB License Center columns
@@ -702,22 +674,13 @@ fun PbLicenseRegistryCard(
                     if (licenseState.contactPhone.isNotBlank()) {
                         RegistryDetailRow(label = "CONTACT PHONE", value = licenseState.contactPhone)
                     }
-                    RegistryDetailRowWithCopy(
-                        label = "BOUND HARDWARE",
-                        value = licenseState.boundHardware.ifBlank { fullHardwareId },
-                        onCopy = { onCopy("Hardware ID", licenseState.boundHardware.ifBlank { fullHardwareId }) }
-                    )
                     if (licenseState.deviceName.isNotBlank()) {
                         RegistryDetailRow(label = "TERMINAL NAME", value = licenseState.deviceName)
                     }
                     RegistryDetailRow(
                         label = "TERMINAL SEATS",
-                        value = "${licenseState.activeDevices} / ${licenseState.maxDevices} Active Terminals",
+                        value = "${licenseState.activeDevices} / ${licenseState.maxDevices} Active",
                         badgeColor = SuccessGreen
-                    )
-                    RegistryDetailRow(
-                        label = "MODULES & QUOTAS",
-                        value = "Parking POS (${licenseState.maxDevices} Terminals) • Thermal Slip • Cloud Sync"
                     )
                     val expiryDisplay = if (licenseState.daysRemaining != null && licenseState.daysRemaining > 0) {
                         "${licenseState.expiryDate} (${licenseState.daysRemaining}d left)"
@@ -725,27 +688,10 @@ fun PbLicenseRegistryCard(
                         licenseState.expiryDate
                     }
                     RegistryDetailRow(label = "EXPIRY DATE", value = expiryDisplay, isHighlight = true)
-                    if (licenseState.notes.isNotBlank()) {
-                        RegistryDetailRow(label = "ADMIN NOTES", value = licenseState.notes)
-                    }
                 }
 
                 is PbLicenseService.LicenseState.TrialActive -> {
-                    RegistryDetailRowWithCopy(
-                        label = "LICENSE KEY",
-                        value = "TRIAL-7DAYS-AUTO",
-                        onCopy = { onCopy("License Key", "TRIAL-7DAYS-AUTO") }
-                    )
-                    RegistryDetailRow(label = "CUSTOMER NAME", value = "Local POS Operator")
-                    RegistryDetailRowWithCopy(
-                        label = "BOUND HARDWARE",
-                        value = licenseState.boundHardware.ifBlank { fullHardwareId },
-                        onCopy = { onCopy("Hardware ID", fullHardwareId) }
-                    )
-                    RegistryDetailRow(
-                        label = "MODULES & QUOTAS",
-                        value = "Parking POS (1 Terminal) • Thermal Slip • Local DB"
-                    )
+                    RegistryDetailRow(label = "PLAN", value = "7-Day Trial")
                     RegistryDetailRow(
                         label = "EXPIRY DATE",
                         value = "${licenseState.expiryDate} (${licenseState.daysRemaining}d left)",
@@ -755,28 +701,9 @@ fun PbLicenseRegistryCard(
                 }
 
                 is PbLicenseService.LicenseState.Expired -> {
-                    RegistryDetailRow(label = "STATUS REASON", value = licenseState.reason)
+                    RegistryDetailRow(label = "STATUS", value = licenseState.reason)
                     RegistryDetailRow(label = "EXPIRED ON", value = licenseState.expiryDate)
-                    RegistryDetailRowWithCopy(
-                        label = "BOUND HARDWARE",
-                        value = fullHardwareId,
-                        onCopy = { onCopy("Hardware ID", fullHardwareId) }
-                    )
                 }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            // Web Portal Access Button
-            Button(
-                onClick = onOpenPortal,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
-            ) {
-                Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Open Client Portal (parking.devika77.com.np)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
     }

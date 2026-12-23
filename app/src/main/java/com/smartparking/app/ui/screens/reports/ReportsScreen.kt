@@ -9,7 +9,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Search
@@ -44,8 +44,10 @@ fun ReportsScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("ALL") } // ALL, PARKED, EXITED
+    var currentPage by remember { mutableStateOf(1) }
+    val pageSize = 20
 
-    val allSessions by database.parkingSessionDao().getAllSessionsPaged(100, 0).collectAsState(initial = emptyList())
+    val allSessions by database.parkingSessionDao().getAllSessionsPaged(5000, 0).collectAsState(initial = emptyList())
 
     val filteredSessions = remember(allSessions, searchQuery, selectedFilter) {
         allSessions.filter { session ->
@@ -63,6 +65,20 @@ fun ReportsScreen(
         }
     }
 
+    LaunchedEffect(searchQuery, selectedFilter) {
+        currentPage = 1
+    }
+
+    val totalPages = remember(filteredSessions.size) {
+        ((filteredSessions.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+    }
+    val safePage = currentPage.coerceIn(1, totalPages)
+    val pagedSessions = remember(filteredSessions, safePage) {
+        val fromIdx = (safePage - 1) * pageSize
+        val toIdx = (fromIdx + pageSize).coerceAtMost(filteredSessions.size)
+        if (fromIdx < filteredSessions.size) filteredSessions.subList(fromIdx, toIdx) else emptyList()
+    }
+
     val currentlyParked = allSessions.count { it.status == "PARKED" }
     val totalExited = allSessions.count { it.status == "EXITED" }
     val totalRevenue = allSessions
@@ -72,10 +88,10 @@ fun ReportsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Parking History & Reports", fontWeight = FontWeight.Bold) },
+                title = { Text("Reports & Logs", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -182,7 +198,7 @@ fun ReportsScreen(
                         .weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(filteredSessions, key = { it.id }) { session ->
+                    items(pagedSessions, key = { it.id }) { session ->
                         SessionHistoryItem(
                             session = session,
                             onReprint = {
@@ -229,7 +245,51 @@ fun ReportsScreen(
                             }
                         )
                     }
-                    item { Spacer(modifier = Modifier.height(24.dp)) }
+                    item { Spacer(modifier = Modifier.height(8.dp)) }
+                }
+
+                // Bottom Pagination Controls
+                if (totalPages > 1 || filteredSessions.size > pageSize) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { if (safePage > 1) currentPage = safePage - 1 },
+                                enabled = safePage > 1,
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("◀ Prev", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            Text(
+                                text = "Page $safePage / $totalPages (${filteredSessions.size})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+
+                            OutlinedButton(
+                                onClick = { if (safePage < totalPages) currentPage = safePage + 1 },
+                                enabled = safePage < totalPages,
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Next ▶", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             }
         }

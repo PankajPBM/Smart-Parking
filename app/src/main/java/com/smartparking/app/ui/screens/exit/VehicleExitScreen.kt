@@ -357,22 +357,13 @@ fun VehicleExitScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = "Vehicle Exit & Billing",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Scan ticket QR or search plate",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "Vehicle Exit",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
@@ -487,7 +478,7 @@ fun VehicleExitScreen(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "Opens instant camera scanner • Side laser also active",
+                                text = "Scan QR / Barcode",
                                 fontSize = 12.sp,
                                 color = Color.White.copy(alpha = 0.85f),
                                 textAlign = TextAlign.Center

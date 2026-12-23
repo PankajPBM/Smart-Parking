@@ -11,9 +11,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -47,10 +46,10 @@ fun DeviceAndAppInfoScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Device & App Information", fontWeight = FontWeight.Bold) },
+                title = { Text("Terminal Info", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -81,25 +80,7 @@ fun DeviceAndAppInfoScreen(
                 onOpenWhatsApp = { openWhatsApp(context, appMetadata.whatsappNumber) }
             )
 
-            // 4. Manage License Button
-            Button(
-                onClick = { navController.navigate("license") },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AmberWarning)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("🔑", fontSize = 20.sp)
-                    Text("MANAGE LICENSE & TRIAL", style = MaterialTheme.typography.labelLarge, color = Color.White)
-                }
-            }
-
-            // 5. Test Hardware Button (Formatted AIDL Test)
+            // 4. Test Printer Button
             Button(
                 onClick = onTestPrinter,
                 modifier = Modifier
@@ -113,11 +94,11 @@ fun DeviceAndAppInfoScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("🖨️", fontSize = 18.sp)
-                    Text("TEST HARDWARE PRINT (AIDL)", style = MaterialTheme.typography.labelLarge)
+                    Text("TEST PRINTER", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 }
             }
 
-            // 6. Direct Firmware Diagnostics & ESC/POS Fallback
+            // 5. Printer Self-Check & App Update
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -126,7 +107,7 @@ fun DeviceAndAppInfoScreen(
                     onClick = {
                         com.smartparking.app.hardware.printer.UniversalHardwareService.getInstance(context).printSelfCheck {
                             (context as? android.app.Activity)?.runOnUiThread {
-                                Toast.makeText(context, "Firmware Self-Check Pattern Sent", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Printer Self-Check Sent", Toast.LENGTH_SHORT).show()
                             }
                         }
                     },
@@ -138,39 +119,24 @@ fun DeviceAndAppInfoScreen(
 
                 OutlinedButton(
                     onClick = {
-                        com.smartparking.app.hardware.printer.UniversalHardwareService.getInstance(context).printEscPosSample {
-                            (context as? android.app.Activity)?.runOnUiThread {
-                                Toast.makeText(context, "Direct ESC/POS Sent to MCU", Toast.LENGTH_SHORT).show()
+                        (context as? androidx.activity.ComponentActivity)?.let { act ->
+                            act.lifecycleScope.launch(Dispatchers.IO) {
+                                val result = com.smartparking.app.version.AppVersionManager.getInstance(act).checkForUpdates()
+                                withContext(Dispatchers.Main) {
+                                    if (result != null && result.hasUpdate) {
+                                        com.smartparking.app.version.AppVersionManager.getInstance(act).showUpdateDialog(act, result)
+                                    } else {
+                                        Toast.makeText(act, "App is up to date (v${com.smartparking.app.BuildConfig.VERSION_NAME})", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             }
                         }
                     },
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("⚡ Raw ESC/POS", style = MaterialTheme.typography.labelMedium)
+                    Text("🔄 Check Updates", style = MaterialTheme.typography.labelMedium)
                 }
-            }
-
-            // 7. Remote Version Check & OTA Update Trigger
-            OutlinedButton(
-                onClick = {
-                    (context as? androidx.activity.ComponentActivity)?.let { act ->
-                        act.lifecycleScope.launch(Dispatchers.IO) {
-                            val result = com.smartparking.app.version.AppVersionManager.getInstance(act).checkForUpdates()
-                            withContext(Dispatchers.Main) {
-                                if (result != null && result.hasUpdate) {
-                                    com.smartparking.app.version.AppVersionManager.getInstance(act).showUpdateDialog(act, result)
-                                } else {
-                                    Toast.makeText(act, "App is up to date (v${com.smartparking.app.BuildConfig.VERSION_NAME})", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text("🔄 Check for Remote Updates", style = MaterialTheme.typography.labelMedium)
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -226,7 +192,7 @@ fun ConnectedDeviceCard(capabilities: DeviceCapabilities) {
             capabilities.sunmiOsVersion?.let {
                 InfoRow(label = "SUNMI OS Version", value = it)
             }
-            InfoRow(label = "Thermal Paper Spec", value = "${capabilities.paperWidth.mm}mm (${capabilities.paperWidth.dots} dots / ${capabilities.maxColumns} cols)")
+            InfoRow(label = "Paper Width", value = "${capabilities.paperWidth.mm}mm")
         }
     }
 }
@@ -256,16 +222,16 @@ fun HardwarePeripheralsCard(capabilities: DeviceCapabilities) {
 
             StatusIndicatorRow(
                 icon = "🧾",
-                label = "Integrated Thermal Printer",
+                label = "Thermal Printer",
                 isAvailable = capabilities.hasSunmiPrinterService || capabilities.isSunmiDevice,
-                detail = if (capabilities.hasSunmiPrinterService) "AIDL Service Connected" else "Not detected"
+                detail = if (capabilities.hasSunmiPrinterService) "Connected" else "Unavailable"
             )
 
             StatusIndicatorRow(
                 icon = "▣",
-                label = "Hardware Laser Scanner",
-                isAvailable = capabilities.hasHardwareScanner,
-                detail = if (capabilities.hasHardwareScanner) "Ready for Barcode/QR" else "Camera Scanner Fallback"
+                label = "QR / Barcode Scanner",
+                isAvailable = capabilities.hasHardwareScanner || capabilities.hasCamera,
+                detail = if (capabilities.hasHardwareScanner) "Laser + Camera Ready" else "Camera Ready"
             )
 
             StatusIndicatorRow(

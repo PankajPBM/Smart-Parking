@@ -1,9 +1,10 @@
 # Proguard Rules for Smart Parking - Anti-Reverse Engineering & Obfuscation
 
-# Optimization & Obfuscation Tweaks
+# Optimization & Obfuscation Tweaks (Strip source filenames & line numbers from release APK)
 -repackageclasses ''
 -allowaccessmodification
 -mergeinterfacesaggressively
+-renamesourcefileattribute SourceFile
 
 # Strip all debug logs in release build so no secrets or internal logic leak into Logcat
 -assumenosideeffects class android.util.Log {
