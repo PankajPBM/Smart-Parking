@@ -88,6 +88,31 @@ class ParkingSyncService(private val context: Context) {
             statsObj.put("todayExits", todayExitsCount)
             statsObj.put("todayRevenue", todayRevenue)
 
+            // Attach unsynced local parking sessions so Client Portal Reports & Logs stay live
+            val unsyncedSessions = db.parkingSessionDao().getUnsyncedSessions()
+            val sessionsArray = org.json.JSONArray()
+            for (s in unsyncedSessions) {
+                val obj = JSONObject().apply {
+                    put("id", s.id)
+                    put("ticketNumber", s.ticketNumber)
+                    put("vehicleNumber", s.vehicleNumber)
+                    put("vehicleType", s.vehicleTypeId)
+                    put("zoneName", s.zoneId ?: "")
+                    put("customerPhone", s.customerPhone ?: "")
+                    put("entryTime", s.entryTime)
+                    if (s.exitTime != null) put("exitTime", s.exitTime)
+                    put("durationMinutes", s.durationMinutes ?: 0)
+                    put("grossAmount", s.grossAmount.toDoubleOrNull() ?: 0.0)
+                    put("discountAmount", s.discountAmount.toDoubleOrNull() ?: 0.0)
+                    put("netAmount", s.netAmount.toDoubleOrNull() ?: 0.0)
+                    put("paymentMethod", s.paymentMethod ?: "")
+                    put("paymentStatus", s.paymentStatus)
+                    put("status", s.status)
+                    put("notes", s.notes ?: "")
+                }
+                sessionsArray.put(obj)
+            }
+
             val uptimeMinutes = (android.os.SystemClock.elapsedRealtime() / 60000L).toInt()
             val requestBody = JSONObject().apply {
                 put("licenseKey", licenseKey)
@@ -98,6 +123,7 @@ class ParkingSyncService(private val context: Context) {
                 put("appVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
                 put("appVersionCode", com.smartparking.app.BuildConfig.VERSION_CODE)
                 put("stats", statsObj)
+                put("sessions", sessionsArray)
             }
 
             OutputStreamWriter(conn.outputStream, "UTF-8").use {
@@ -118,6 +144,19 @@ class ParkingSyncService(private val context: Context) {
                     PbLicenseService.getInstance(context).revokeLocalActivation(msg)
                 }
                 return@withContext SyncResult(false, msg)
+            }
+
+            // 0. Mark synced parking sessions cleanly in local Room DB
+            val syncedArr = json.optJSONArray("syncedSessionIds")
+            if (syncedArr != null && syncedArr.length() > 0) {
+                val syncedIds = mutableListOf<String>()
+                for (i in 0 until syncedArr.length()) {
+                    val idStr = syncedArr.optString(i, "")
+                    if (idStr.isNotBlank()) syncedIds.add(idStr)
+                }
+                if (syncedIds.isNotEmpty()) {
+                    db.parkingSessionDao().markSessionsSynced(syncedIds)
+                }
             }
 
             // 1. Update Tariffs

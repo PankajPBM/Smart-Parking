@@ -244,6 +244,23 @@ fun SmartParkingAppNavigation(
         composable("entry") {
             VehicleEntryScreen(
                 navController = navController,
+                initialPlate = "",
+                onGenerateTicket = onGenerateTicket
+            )
+        }
+        composable(
+            route = "entry?plate={plate}",
+            arguments = listOf(
+                navArgument("plate") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                }
+            )
+        ) { backStackEntry ->
+            val prefillPlate = backStackEntry.arguments?.getString("plate") ?: ""
+            VehicleEntryScreen(
+                navController = navController,
+                initialPlate = prefillPlate,
                 onGenerateTicket = onGenerateTicket
             )
         }

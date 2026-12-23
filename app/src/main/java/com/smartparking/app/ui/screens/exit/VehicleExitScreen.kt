@@ -51,8 +51,8 @@ import com.smartparking.app.domain.settings.PosSettingsRepository
 import com.smartparking.app.domain.tariff.TariffEngine
 import com.smartparking.app.domain.tariff.TariffRepository
 import com.smartparking.app.hardware.scanner.QrCaptureActivity
-import com.smartparking.app.hardware.sunmi.SunmiScannerManager
 import com.smartparking.app.hardware.sunmi.SunmiScannerReceiver
+import com.smartparking.app.sync.ParkingSyncService
 import com.smartparking.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -170,12 +170,14 @@ fun VehicleExitScreen(
     }
 
     fun lookupVehicle(queryStr: String) {
-        // Strip QR payload prefix like "TICKET:" or "PASS:" automatically
+        // Strip QR payload prefix like "TICKET:", "PASS:", or "MEMBER:" automatically
         val clean = queryStr.trim()
             .removePrefix("TICKET:")
             .removePrefix("ticket:")
             .removePrefix("PASS:")
             .removePrefix("pass:")
+            .removePrefix("MEMBER:")
+            .removePrefix("member:")
             .trim()
             .uppercase(Locale.US)
         if (clean.isBlank()) return
@@ -192,6 +194,42 @@ fun VehicleExitScreen(
                 if (session == null) {
                     val searchResults = database.parkingSessionDao().searchSessions(clean)
                     session = searchResults.firstOrNull { it.status == "PARKED" }
+                }
+
+                // Smart VIP Member Card QR detection: if scanned code is a VIP Member Pass No
+                if (session == null) {
+                    val scannedMember = database.membershipDao().getMembershipByNumber(clean)
+                    if (scannedMember != null) {
+                        val nowMs = System.currentTimeMillis()
+                        val isMemberValid = scannedMember.isActive && scannedMember.endDate >= nowMs
+                        val memberSession = database.parkingSessionDao().getActiveSessionByVehicleNumber(scannedMember.vehicleNumber)
+
+                        if (memberSession != null) {
+                            // VIP Member is currently PARKED -> proceed straight to Exit billing!
+                            session = memberSession
+                        } else if (isMemberValid) {
+                            // Valid VIP Member is NOT parked -> route directly to Entry pre-filled!
+                            withContext(Dispatchers.Main) {
+                                isSearching = false
+                                Toast.makeText(
+                                    context,
+                                    "VIP Pass Valid (${scannedMember.fullName}) — Opening Vehicle Entry",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                navController.navigate("entry?plate=${android.net.Uri.encode(scannedMember.vehicleNumber)}") {
+                                    popUpTo("dashboard") { inclusive = false }
+                                }
+                            }
+                            return@withContext
+                        } else {
+                            val df = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+                            withContext(Dispatchers.Main) {
+                                isSearching = false
+                                searchError = "VIP Pass (${scannedMember.fullName}) expired on ${df.format(Date(scannedMember.endDate))}. Regular parking fee applies."
+                            }
+                            return@withContext
+                        }
+                    }
                 }
 
                 if (session != null) {
@@ -734,10 +772,16 @@ fun VehicleExitScreen(
                                             netAmount = finalInfo.totalPaid,
                                             paymentStatus = if (finalInfo.totalPaid == "0.00") "WAIVED" else "PAID",
                                             paymentMethod = selectedPayment,
+                                            syncStatus = "PENDING",
                                             updatedAt = finalExitEpoch
                                         )
                                         database.parkingSessionDao().updateSession(updated)
                                     }
+                                }
+
+                                // Immediately sync completed exit transaction to Client Portal Reports
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    try { ParkingSyncService.getInstance(context).syncWithCloud() } catch (_: Exception) {}
                                 }
 
                                 // Print REAL vehicle info, REAL entry/exit time, REAL duration & fee!

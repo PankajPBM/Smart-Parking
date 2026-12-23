@@ -1,6 +1,10 @@
 package com.smartparking.app.ui.screens.entry
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,8 +18,14 @@ import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
+import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.smartparking.app.hardware.scanner.QrCaptureActivity
+import com.smartparking.app.sync.ParkingSyncService
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +62,7 @@ import java.util.UUID
 @Composable
 fun VehicleEntryScreen(
     navController: NavController,
+    initialPlate: String = "",
     onGenerateTicket: (
         ticketNo: String,
         plateNumber: String,
@@ -79,7 +90,7 @@ fun VehicleEntryScreen(
         if (filtered.isEmpty()) all.take(2) else filtered
     }
 
-    var plateNumber by remember { mutableStateOf("") }
+    var plateNumber by remember { mutableStateOf(initialPlate.uppercase(Locale.US)) }
     var selectedVehicleType by remember {
         mutableStateOf(activeVehicleTypes.firstOrNull { it.id == "CAR" }?.id ?: activeVehicleTypes.first().id)
     }
@@ -103,6 +114,71 @@ fun VehicleEntryScreen(
     var isNumericKeyboard by remember { mutableStateOf(true) }
 
     var matchedMember by remember { mutableStateOf<MembershipEntity?>(null) }
+
+    // Instant Camera QR Scanner for VIP Member Card on Entry
+    val vipQrLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val raw = result.contents?.trim()
+        if (!raw.isNullOrBlank()) {
+            val cleanCode = raw
+                .removePrefix("MEMBER:")
+                .removePrefix("member:")
+                .removePrefix("PASS:")
+                .removePrefix("pass:")
+                .trim()
+                .uppercase(Locale.US)
+            coroutineScope.launch {
+                val member = withContext(Dispatchers.IO) {
+                    database.membershipDao().getMembershipByNumber(cleanCode)
+                        ?: database.membershipDao().getActiveMembershipForVehicle(cleanCode)
+                }
+                if (member != null) {
+                    val nowMs = System.currentTimeMillis()
+                    if (!member.isActive || member.endDate < nowMs) {
+                        val df = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+                        Toast.makeText(
+                            context,
+                            "VIP Pass expired on ${df.format(Date(member.endDate))} — Standard entry applies.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        plateNumber = member.vehicleNumber.uppercase(Locale.US)
+                    } else {
+                        plateNumber = member.vehicleNumber.uppercase(Locale.US)
+                        selectedVehicleType = member.vehicleTypeId
+                        if (member.phone.isNotBlank()) customerPhone = member.phone
+                        matchedMember = member
+                        Toast.makeText(context, "VIP Member Loaded: ${member.fullName}", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    Toast.makeText(context, "No VIP member pass found for \"$cleanCode\"", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun startVipCardScanner() {
+        val options = ScanOptions().apply {
+            setCaptureActivity(QrCaptureActivity::class.java)
+            setDesiredBarcodeFormats(ScanOptions.ALL_CODE_TYPES)
+            setPrompt("Scan VIP Member Card QR")
+            setCameraId(0)
+            setBeepEnabled(true)
+            setBarcodeImageEnabled(false)
+            setOrientationLocked(true)
+        }
+        vipQrLauncher.launch(options)
+    }
+
+    val vipCameraPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startVipCardScanner()
+        else Toast.makeText(context, "Camera permission required to scan VIP cards.", Toast.LENGTH_SHORT).show()
+    }
+
+    fun launchVipCardScan() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (granted) startVipCardScanner() else vipCameraPermLauncher.launch(Manifest.permission.CAMERA)
+    }
 
     // Auto-focus and auto-show numeric keyboard
     val focusRequester = remember { FocusRequester() }
@@ -166,6 +242,11 @@ fun VehicleEntryScreen(
                         notes = matchedMember?.let { "Member Pass: ${it.memberNumber} (${it.fullName})" }
                     )
                     database.parkingSessionDao().insertSession(session)
+                }
+
+                // Trigger instant background cloud sync so Client Portal Reports update in real time
+                coroutineScope.launch(Dispatchers.IO) {
+                    try { ParkingSyncService.getInstance(context).syncWithCloud() } catch (_: Exception) {}
                 }
 
                 // Print exact DB ticketNo & exact real-time entryTimeMillis so QR matches DB 100%
@@ -288,22 +369,53 @@ fun VehicleEntryScreen(
                             maxLines = 1
                         )
 
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = PrimaryBlue.copy(alpha = 0.14f),
-                            modifier = Modifier.clickable {
-                                isNumericKeyboard = !isNumericKeyboard
-                                keyboardController?.show()
-                            }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = if (isNumericKeyboard) "🔢 123  ⇄  ABC" else "🔤 ABC  ⇄  123",
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = PrimaryBlue,
-                                maxLines = 1
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = SuccessGreen.copy(alpha = 0.14f),
+                                modifier = Modifier.clickable { launchVipCardScan() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.QrCodeScanner,
+                                        contentDescription = "Scan VIP Card",
+                                        tint = SuccessGreen,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "VIP",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SuccessGreen,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = PrimaryBlue.copy(alpha = 0.14f),
+                                modifier = Modifier.clickable {
+                                    isNumericKeyboard = !isNumericKeyboard
+                                    keyboardController?.show()
+                                }
+                            ) {
+                                Text(
+                                    text = if (isNumericKeyboard) "🔢 123" else "🔤 ABC",
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrimaryBlue,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
 
