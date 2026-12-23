@@ -358,11 +358,42 @@ class PbLicenseService(private val context: Context) {
                 setRequestProperty("Content-Type", "application/json")
             }
 
+            val uptimeMinutes = (android.os.SystemClock.elapsedRealtime() / 60000L).toInt()
+            val metricsObj = JSONObject().apply {
+                put("machineName", prefs.getString(PREF_DEVICE_NAME, null)?.ifBlank { null } ?: "${Build.MANUFACTURER} ${Build.MODEL}")
+                put("osVersion", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                put("uptimeMinutes", uptimeMinutes)
+                put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
+            }
+
+            // Attach live local Room DB parking stats to heartbeat telemetry
+            try {
+                val db = com.smartparking.app.data.local.SmartParkingDatabase.getInstance(context)
+                val cal = java.util.Calendar.getInstance().apply {
+                    set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }
+                val startOfDay = cal.timeInMillis
+                val activeParked = db.parkingSessionDao().getCurrentlyParkedCount()
+                val todayEntries = db.parkingSessionDao().getTodayEntriesCount(startOfDay)
+                val todayExitsList = db.parkingSessionDao().getTodayExits(startOfDay)
+                val todayRevenue = todayExitsList.sumOf { it.netAmount.toDoubleOrNull() ?: 0.0 }
+
+                metricsObj.put("activeParked", activeParked)
+                metricsObj.put("todayEntries", todayEntries)
+                metricsObj.put("todayExits", todayExitsList.size)
+                metricsObj.put("todayRevenue", todayRevenue)
+            } catch (_: Exception) {}
+
             val body = JSONObject().apply {
                 put("licenseKey", key)
                 put("machineHash", machineHash)
+                put("productCode", PRODUCT_CODE)
                 put("appVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
                 put("clientVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
+                put("metrics", metricsObj)
             }
 
             OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }

@@ -88,10 +88,13 @@ class ParkingSyncService(private val context: Context) {
             statsObj.put("todayExits", todayExitsCount)
             statsObj.put("todayRevenue", todayRevenue)
 
+            val uptimeMinutes = (android.os.SystemClock.elapsedRealtime() / 60000L).toInt()
             val requestBody = JSONObject().apply {
                 put("licenseKey", licenseKey)
                 put("machineHash", machineHash)
                 put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
+                put("osVersion", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                put("uptimeMinutes", uptimeMinutes)
                 put("appVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
                 put("appVersionCode", com.smartparking.app.BuildConfig.VERSION_CODE)
                 put("stats", statsObj)
