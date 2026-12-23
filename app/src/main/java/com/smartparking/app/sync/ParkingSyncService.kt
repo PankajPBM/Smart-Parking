@@ -126,16 +126,19 @@ class ParkingSyncService(private val context: Context) {
                 tariffRepo.saveCloudTariffs(tariffsArray)
             }
 
-            // 2. Update Memberships
+            // 2. Replace local memberships with authoritative cloud list (ensures portal deletions/revocations sync immediately)
             val membersArray = json.optJSONArray("memberships")
             var importedMembers = 0
             if (membersArray != null) {
+                db.membershipDao().clearAllMemberships()
                 for (i in 0 until membersArray.length()) {
                     val m = membersArray.getJSONObject(i)
                     val memberNo = m.optString("memberNo", "")
                     val vNo = m.optString("vehicleNo", "")
                     if (memberNo.isNotBlank() && vNo.isNotBlank()) {
+                        val validFromStr = m.optString("validFrom", "")
                         val validUntilStr = m.optString("validUntil", "")
+                        val validFromEpoch = parseDateToEpoch(validFromStr) ?: now
                         val validUntilEpoch = parseDateToEpoch(validUntilStr) ?: (now + (30L * 86400000L))
 
                         val entity = MembershipEntity(
@@ -146,7 +149,7 @@ class ParkingSyncService(private val context: Context) {
                             vehicleNumber = vNo,
                             vehicleTypeId = m.optString("vehicleType", "CAR"),
                             planType = m.optString("planType", "MONTHLY"),
-                            startDate = now,
+                            startDate = validFromEpoch,
                             endDate = validUntilEpoch,
                             discountPercent = m.optInt("discountPercent", 100),
                             feePaid = m.optDouble("amountPaid", 0.0).toString(),

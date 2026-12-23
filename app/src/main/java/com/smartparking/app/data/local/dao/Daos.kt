@@ -151,6 +151,9 @@ interface MembershipDao {
     @Delete
     suspend fun deleteMembership(membership: MembershipEntity)
 
+    @Query("DELETE FROM memberships")
+    suspend fun clearAllMemberships()
+
     @Query("SELECT * FROM memberships WHERE id = :id")
     suspend fun getMembershipById(id: String): MembershipEntity?
 
