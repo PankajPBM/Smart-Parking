@@ -36,6 +36,8 @@ import com.smartparking.app.ui.theme.SmartParkingTheme
 import com.smartparking.app.sync.ParkingSyncService
 import com.smartparking.app.version.AppVersionManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -76,6 +78,12 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.Main) {
                     AppVersionManager.getInstance(this@MainActivity).showUpdateDialog(this@MainActivity, updateResult)
                 }
+            }
+            // Keep terminal online in Client Portal with lightweight periodic heartbeat + sync every 3 minutes
+            while (isActive) {
+                delay(180_000L)
+                licenseService.sendHeartbeat()
+                ParkingSyncService.getInstance(this@MainActivity).syncWithCloud()
             }
         }
 

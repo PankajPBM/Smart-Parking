@@ -38,6 +38,8 @@ class PbLicenseService(private val context: Context) {
         private const val PREF_CONTACT_PHONE = "activated_contact_phone"
         private const val PREF_BOUND_HARDWARE = "activated_bound_hardware"
         private const val PREF_MAX_DEVICES = "activated_max_devices"
+        private const val PREF_ACTIVE_DEVICES = "activated_active_devices"
+        private const val PREF_DEVICE_NAME = "activated_device_name"
         private const val PREF_LICENSE_TYPE = "activated_license_type"
         private const val PREF_EXPIRY_UTC = "activated_expiry_utc"
         private const val PREF_STATUS = "activated_status"
@@ -46,6 +48,10 @@ class PbLicenseService(private val context: Context) {
         private const val PREF_LICENSE_ENVELOPE = "activated_license_envelope"
         private const val PREF_LAST_HEARTBEAT = "last_heartbeat_time"
         private const val PREF_LICENSE_HMAC = "activated_license_seal_hmac"
+        private const val PREF_REVOKED_REASON = "revoked_reason_notice"
+
+        // 72-hour offline verification grace period so removed devices cannot run offline indefinitely
+        private const val OFFLINE_GRACE_PERIOD_MS = 72L * 60L * 60L * 1000L
 
         @Volatile
         private var INSTANCE: PbLicenseService? = null
@@ -67,6 +73,8 @@ class PbLicenseService(private val context: Context) {
             val contactPhone: String = "",
             val boundHardware: String = "",
             val maxDevices: Int = 1,
+            val activeDevices: Int = 1,
+            val deviceName: String = "",
             val licenseType: String = "PERPETUAL",
             val expiryDate: String = "Lifetime",
             val daysRemaining: Int? = null,
@@ -116,11 +124,14 @@ class PbLicenseService(private val context: Context) {
             val phone = prefs.getString(PREF_CONTACT_PHONE, "") ?: ""
             val boundHw = prefs.getString(PREF_BOUND_HARDWARE, "") ?: MachineFingerprint.getHardwareId(context)
             val maxDev = prefs.getInt(PREF_MAX_DEVICES, 1)
+            val activeDevs = prefs.getInt(PREF_ACTIVE_DEVICES, 1)
+            val devName = prefs.getString(PREF_DEVICE_NAME, "") ?: ""
             val type = prefs.getString(PREF_LICENSE_TYPE, "PERPETUAL") ?: "PERPETUAL"
             val status = prefs.getString(PREF_STATUS, "Active") ?: "Active"
             val notes = prefs.getString(PREF_NOTES, "") ?: ""
             val prodName = prefs.getString(PREF_PRODUCT_NAME, PRODUCT_NAME) ?: PRODUCT_NAME
             val expiryUtc = prefs.getString(PREF_EXPIRY_UTC, null)
+            val lastHeartbeat = prefs.getLong(PREF_LAST_HEARTBEAT, 0L)
 
             // Cryptographic Vault Seal Verification (Anti-Tamper)
             val storedHmac = prefs.getString(PREF_LICENSE_HMAC, null)
@@ -129,6 +140,17 @@ class PbLicenseService(private val context: Context) {
                 return LicenseState.Expired(
                     reason = "Security integrity violation: Tampered license credentials detected",
                     expiryDate = "Revoked",
+                    customerName = customer,
+                    boundHardware = boundHw,
+                    productName = prodName
+                )
+            }
+
+            // 72-Hour Offline Verification Grace Period Check
+            if (lastHeartbeat > 0L && (System.currentTimeMillis() - lastHeartbeat) > OFFLINE_GRACE_PERIOD_MS) {
+                return LicenseState.Expired(
+                    reason = "Offline verification required (72h limit reached). Connect to internet and tap Refresh to verify this terminal seat.",
+                    expiryDate = expiryUtc?.let { formatIsoToReadable(it) } ?: "Online Check Required",
                     customerName = customer,
                     boundHardware = boundHw,
                     productName = prodName
@@ -162,12 +184,26 @@ class PbLicenseService(private val context: Context) {
                 contactPhone = phone,
                 boundHardware = boundHw,
                 maxDevices = maxDev,
+                activeDevices = activeDevs,
+                deviceName = devName,
                 licenseType = type,
                 expiryDate = expiryUtc?.let { formatIsoToReadable(it) } ?: "Lifetime / Perpetual",
                 daysRemaining = daysRemaining,
                 status = status,
                 notes = notes,
                 productName = prodName
+            )
+        }
+
+        // If terminal was explicitly revoked/blocked remotely, show clear notice instead of silently reverting to trial
+        val revokedNotice = prefs.getString(PREF_REVOKED_REASON, null)
+        if (!revokedNotice.isNullOrBlank()) {
+            return LicenseState.Expired(
+                reason = revokedNotice,
+                expiryDate = "Deactivated",
+                customerName = prefs.getString(PREF_CUSTOMER_NAME, "Terminal Deactivated") ?: "Terminal Deactivated",
+                boundHardware = MachineFingerprint.getHardwareId(context),
+                productName = PRODUCT_NAME
             )
         }
 
@@ -225,7 +261,8 @@ class PbLicenseService(private val context: Context) {
                 put("licenseKey", cleanKey)
                 put("machineHash", machineHash)
                 put("hostName", "${Build.MANUFACTURER} ${Build.MODEL}")
-                put("clientVersion", "1.0.0")
+                put("clientVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
+                put("appVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
                 put("productCode", PRODUCT_CODE)
             }
 
@@ -248,6 +285,8 @@ class PbLicenseService(private val context: Context) {
                 val contactPhone = json.optString("contactPhone", "")
                 val boundHardware = json.optString("boundHardware", machineHash)
                 val maxDevices = json.optInt("maxDevices", 1)
+                val activeDevices = json.optInt("activeDevices", 1)
+                val deviceName = json.optString("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}")
                 val licenseType = json.optString("licenseType", "PERPETUAL")
                 val status = json.optString("status", "Active")
                 val notes = json.optString("notes", "")
@@ -259,6 +298,7 @@ class PbLicenseService(private val context: Context) {
                 )
 
                 prefs.edit()
+                    .remove(PREF_REVOKED_REASON)
                     .putBoolean(PREF_IS_ACTIVATED, true)
                     .putString(PREF_LICENSE_KEY, cleanKey)
                     .putString(PREF_CUSTOMER_NAME, customerName)
@@ -266,6 +306,8 @@ class PbLicenseService(private val context: Context) {
                     .putString(PREF_CONTACT_PHONE, contactPhone)
                     .putString(PREF_BOUND_HARDWARE, boundHardware)
                     .putInt(PREF_MAX_DEVICES, maxDevices)
+                    .putInt(PREF_ACTIVE_DEVICES, activeDevices)
+                    .putString(PREF_DEVICE_NAME, deviceName)
                     .putString(PREF_LICENSE_TYPE, licenseType)
                     .putString(PREF_EXPIRY_UTC, expiryUtc)
                     .putString(PREF_STATUS, status)
@@ -319,6 +361,8 @@ class PbLicenseService(private val context: Context) {
             val body = JSONObject().apply {
                 put("licenseKey", key)
                 put("machineHash", machineHash)
+                put("appVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
+                put("clientVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
             }
 
             OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
@@ -329,20 +373,29 @@ class PbLicenseService(private val context: Context) {
                 val valid = json.optBoolean("valid", false)
                 if (!valid) {
                     val reason = json.optString("reason", "REVOKED")
-                    if (reason == "SUSPENDED" || reason == "MACHINE_MISMATCH") {
-                        prefs.edit()
-                            .putBoolean(PREF_IS_ACTIVATED, false)
-                            .putString(PREF_STATUS, if (reason == "SUSPENDED") "Suspended" else "Machine Mismatch")
-                            .apply()
+                    val msg = json.optString("message", "").ifBlank {
+                        when (reason) {
+                            "DEVICE_BLOCKED" -> "This terminal has been permanently blocked by your administrator."
+                            "DEVICE_REVOKED" -> "This terminal was deactivated from your Smart Parking portal."
+                            "SUSPENDED" -> "Your license has been suspended by PB Tech Zone."
+                            "MACHINE_MISMATCH" -> "Terminal hardware binding mismatch."
+                            else -> "License is no longer active on this terminal."
+                        }
+                    }
+                    if (reason == "SUSPENDED" || reason == "MACHINE_MISMATCH" || reason == "DEVICE_REVOKED" || reason == "DEVICE_BLOCKED") {
+                        revokeLocalActivation(msg)
                     }
                 } else {
                     val editor = prefs.edit()
+                        .remove(PREF_REVOKED_REASON)
                         .putLong(PREF_LAST_HEARTBEAT, System.currentTimeMillis())
                     if (json.has("customerName")) editor.putString(PREF_CUSTOMER_NAME, json.optString("customerName"))
                     if (json.has("contactEmail")) editor.putString(PREF_CONTACT_EMAIL, json.optString("contactEmail"))
                     if (json.has("contactPhone")) editor.putString(PREF_CONTACT_PHONE, json.optString("contactPhone"))
                     if (json.has("boundHardware")) editor.putString(PREF_BOUND_HARDWARE, json.optString("boundHardware"))
                     if (json.has("maxDevices")) editor.putInt(PREF_MAX_DEVICES, json.optInt("maxDevices"))
+                    if (json.has("activeDevices")) editor.putInt(PREF_ACTIVE_DEVICES, json.optInt("activeDevices"))
+                    if (json.has("deviceName") && !json.isNull("deviceName")) editor.putString(PREF_DEVICE_NAME, json.optString("deviceName"))
                     if (json.has("licenseType")) editor.putString(PREF_LICENSE_TYPE, json.optString("licenseType"))
                     if (json.has("expiryUtc")) editor.putString(PREF_EXPIRY_UTC, json.optString("expiryUtc"))
                     if (json.has("status")) editor.putString(PREF_STATUS, json.optString("status"))
@@ -362,6 +415,77 @@ class PbLicenseService(private val context: Context) {
             }
         } catch (e: Exception) {
             false
+        }
+    }
+
+    /**
+     * Revokes local license activation when removed/blocked remotely from the portal.
+     */
+    fun revokeLocalActivation(reason: String) {
+        prefs.edit()
+            .putBoolean(PREF_IS_ACTIVATED, false)
+            .putString(PREF_STATUS, "Deactivated")
+            .putString(PREF_REVOKED_REASON, reason)
+            .apply()
+    }
+
+    /**
+     * Password-protected on-device deactivation: pushes final shift sync to cloud,
+     * releases this terminal's seat on Cloudflare, and clears local activation.
+     */
+    suspend fun deactivateOnline(clientPassword: String): ActivationResult = withContext(Dispatchers.IO) {
+        val key = prefs.getString(PREF_LICENSE_KEY, null)
+            ?: return@withContext ActivationResult(false, "No active license found on this terminal.")
+        val machineHash = MachineFingerprint.getHardwareId(context)
+        val cleanPw = clientPassword.trim()
+
+        if (cleanPw.isBlank()) {
+            return@withContext ActivationResult(false, "Client Portal password is required.")
+        }
+
+        // Push final shift stats to cloud before freeing seat
+        try {
+            com.smartparking.app.sync.ParkingSyncService.getInstance(context).syncWithCloud()
+        } catch (_: Exception) {}
+
+        try {
+            val url = URL("$BASE_URL/api/v1/deactivate")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 15000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+
+            val body = JSONObject().apply {
+                put("licenseKey", key)
+                put("machineHash", machineHash)
+                put("password", cleanPw)
+            }
+
+            OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                it.write(body.toString())
+                it.flush()
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseText = BufferedReader(InputStreamReader(stream, "UTF-8")).use { it.readText() }
+            val json = JSONObject(responseText)
+            val success = json.optBoolean("success", false)
+            val message = json.optString("message", if (success) "Terminal deactivated." else "Deactivation failed.")
+
+            if (success) {
+                clearLicense()
+            }
+            ActivationResult(success, message)
+        } catch (e: Exception) {
+            ActivationResult(
+                false,
+                "Connection error: ${e.localizedMessage ?: "Unable to reach PB License server."}"
+            )
         }
     }
 

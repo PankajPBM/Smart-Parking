@@ -26,6 +26,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -47,6 +49,11 @@ fun LicenseScreen(
     var inputKey by remember { mutableStateOf("") }
     var isActivating by remember { mutableStateOf(false) }
     var activationFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    var showDeactivateDialog by remember { mutableStateOf(false) }
+    var deactivatePassword by remember { mutableStateOf("") }
+    var isDeactivating by remember { mutableStateOf(false) }
+    var deactivateError by remember { mutableStateOf<String?>(null) }
 
     val formattedMachineCode = remember { MachineFingerprint.getFormattedMachineCode(context) }
     val fullHardwareId = remember { MachineFingerprint.getHardwareId(context) }
@@ -212,6 +219,139 @@ fun LicenseScreen(
                         }
                     }
                 }
+            }
+
+            // 3b. Password-Protected Terminal Deactivation (Frees Device Seat on Cloudflare)
+            if (licenseState is PbLicenseService.LicenseState.ProActive) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = ErrorRed.copy(alpha = 0.06f)),
+                    border = CardDefaults.outlinedCardBorder()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.LinkOff, contentDescription = null, tint = ErrorRed)
+                            Text(
+                                text = "Remove License From This Device",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ErrorRed
+                            )
+                        }
+                        Text(
+                            text = "Syncs today's shift data to cloud and releases this terminal's license seat so you can activate another SUNMI device. Requires your Client Portal password.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                deactivatePassword = ""
+                                deactivateError = null
+                                showDeactivateDialog = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed)
+                        ) {
+                            Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("DEACTIVATE THIS TERMINAL", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            if (showDeactivateDialog) {
+                AlertDialog(
+                    onDismissRequest = { if (!isDeactivating) showDeactivateDialog = false },
+                    title = {
+                        Text(
+                            text = "Deactivate Terminal Seat?",
+                            fontWeight = FontWeight.Bold,
+                            color = ErrorRed
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Enter your Smart Parking Client Portal password (parking.devika77.com.np) to sync final data and free this terminal seat.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedTextField(
+                                value = deactivatePassword,
+                                onValueChange = {
+                                    deactivatePassword = it
+                                    deactivateError = null
+                                },
+                                label = { Text("Client Portal Password") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            deactivateError?.let { err ->
+                                Text(
+                                    text = err,
+                                    color = ErrorRed,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                if (deactivatePassword.isBlank()) {
+                                    deactivateError = "Please enter your portal password."
+                                    return@Button
+                                }
+                                isDeactivating = true
+                                deactivateError = null
+                                coroutineScope.launch {
+                                    val res = licenseService.deactivateOnline(deactivatePassword)
+                                    isDeactivating = false
+                                    if (res.success) {
+                                        showDeactivateDialog = false
+                                        licenseState = licenseService.getLicenseState()
+                                        activationFeedback = Pair(true, res.message)
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                    } else {
+                                        deactivateError = res.message
+                                    }
+                                }
+                            },
+                            enabled = !isDeactivating,
+                            colors = ButtonDefaults.buttonColors(containerColor = ErrorRed)
+                        ) {
+                            if (isDeactivating) {
+                                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("Confirm Deactivate", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { showDeactivateDialog = false },
+                            enabled = !isDeactivating
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                )
             }
 
             // 4. Contact / Purchase / Support Card
@@ -566,6 +706,14 @@ fun PbLicenseRegistryCard(
                         label = "BOUND HARDWARE",
                         value = licenseState.boundHardware.ifBlank { fullHardwareId },
                         onCopy = { onCopy("Hardware ID", licenseState.boundHardware.ifBlank { fullHardwareId }) }
+                    )
+                    if (licenseState.deviceName.isNotBlank()) {
+                        RegistryDetailRow(label = "TERMINAL NAME", value = licenseState.deviceName)
+                    }
+                    RegistryDetailRow(
+                        label = "TERMINAL SEATS",
+                        value = "${licenseState.activeDevices} / ${licenseState.maxDevices} Active Terminals",
+                        badgeColor = SuccessGreen
                     )
                     RegistryDetailRow(
                         label = "MODULES & QUOTAS",

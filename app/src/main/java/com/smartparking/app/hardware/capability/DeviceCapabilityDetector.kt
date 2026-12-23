@@ -12,15 +12,15 @@ import android.os.Build
  */
 data class AppMetadata(
     val appName: String = "Smart Parking",
-    val versionName: String = "1.0.0",
-    val versionCode: Int = 1,
+    val versionName: String = com.smartparking.app.BuildConfig.VERSION_NAME,
+    val versionCode: Int = com.smartparking.app.BuildConfig.VERSION_CODE,
     val publisher: String = "PB Tech Zone",
     val websiteUrl: String = "https://prakash77.com.np",
     val supportEmail: String = "info@prakash77.com.np",
     val supportPhone: String = "+9779814891277",
     val supportPhoneFormatted: String = "+977 9814891277",
     val whatsappNumber: String = "9779814891277",
-    val releaseDate: String = "September 2026",
+    val releaseDate: String = "December 2026",
     val targetPlatform: String = "SUNMI POS Enterprise OS"
 )
 

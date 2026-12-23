@@ -109,7 +109,12 @@ class ParkingSyncService(private val context: Context) {
             val json = JSONObject(responseText)
             val success = json.optBoolean("success", false)
             if (!success) {
-                return@withContext SyncResult(false, json.optString("message", "Sync rejected by server."))
+                val reason = json.optString("reason", "")
+                val msg = json.optString("message", "Sync rejected by server.")
+                if (reason == "DEVICE_REVOKED" || reason == "DEVICE_BLOCKED" || reason == "SUSPENDED") {
+                    PbLicenseService.getInstance(context).revokeLocalActivation(msg)
+                }
+                return@withContext SyncResult(false, msg)
             }
 
             // 1. Update Tariffs
