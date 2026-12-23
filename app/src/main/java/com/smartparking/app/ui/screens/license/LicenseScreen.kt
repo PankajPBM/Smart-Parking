@@ -490,7 +490,7 @@ fun LicenseStatusCard(licenseState: PbLicenseService.LicenseState) {
 
                 is PbLicenseService.LicenseState.TrialActive -> {
                     Text(
-                        text = "Your 1-Year Trial started on ${licenseState.startDate} and is valid until ${licenseState.expiryDate}.",
+                        text = "Trial started on ${licenseState.startDate} • Valid until ${licenseState.expiryDate}",
                         style = MaterialTheme.typography.bodyMedium
                     )
 
@@ -503,12 +503,6 @@ fun LicenseStatusCard(licenseState: PbLicenseService.LicenseState) {
                             .clip(RoundedCornerShape(4.dp)),
                         color = PrimaryBlue,
                         trackColor = PrimaryBlue.copy(alpha = 0.2f)
-                    )
-
-                    Text(
-                        text = "🔒 Guaranteed Trial: Uninstalling or reinstalling this app preserves your exact trial end date.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
