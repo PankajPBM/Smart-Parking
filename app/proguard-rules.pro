@@ -27,11 +27,16 @@
 -keep interface com.smartparking.app.data.local.dao.** { *; }
 -dontwarn androidx.room.paging.**
 
-# SecurityGuard
--keep class com.smartparking.app.security.SecurityGuard {
-    public static com.smartparking.app.security.SecurityGuard$SecurityStatus verifyAppIntegrity(android.content.Context, boolean);
-    public static java.lang.String computeLicenseHmac(java.lang.String, java.lang.String, java.lang.String);
+# NativeShield JNI bridge (methods bound dynamically via JNI_OnLoad)
+-keep class com.smartparking.app.security.NativeShield {
+    public static native int n1(java.lang.String, java.lang.String, boolean, boolean);
+    public static native java.lang.String n2();
+    public static native java.lang.String n3();
 }
+
+# AndroidX Security Crypto / Tink compile-time annotations
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
 
 # ZXing QR Code & Embedded Camera Scanner
 -keep class com.google.zxing.** { *; }

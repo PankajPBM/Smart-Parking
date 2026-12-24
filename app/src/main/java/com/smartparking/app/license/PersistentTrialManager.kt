@@ -2,20 +2,28 @@ package com.smartparking.app.license
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Environment
+import com.smartparking.app.security.SecurityGuard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlin.math.max
 
 /**
- * Manages the persistent 7-Day Free Trial for Smart Parking.
- * Guarantees that across multiple app uninstalls and reinstalls, the original trial
- * start date and expiry date are preserved without resetting.
+ * Manages the hardware-locked 7-Day Trial for Smart Parking.
+ * Combines local persistent storage with Cloudflare D1 RSA-signed server trial attestation
+ * so uninstalling/reinstalling or rolling back the clock on SUNMI V2 or V3 cannot reset the trial.
  */
 class PersistentTrialManager(private val context: Context) {
 
@@ -26,10 +34,12 @@ class PersistentTrialManager(private val context: Context) {
         const val TRIAL_DURATION_DAYS = 7L
         private const val TRIAL_DURATION_MILLIS = TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000L
         private const val HMAC_KEY_SEED = "PB-TECH-ZONE-SMART-PARKING-TRIAL-V2026"
+        private const val CLOCK_TOLERANCE_MS = 2L * 60L * 60L * 1000L
 
         private const val PREF_TRIAL_START = "trial_start_epoch"
         private const val PREF_TRIAL_EXPIRY = "trial_expiry_epoch"
         private const val PREF_LAST_SEEN_CLOCK = "trial_last_seen_clock"
+        private const val PREF_LAST_SERVER_CLOCK = "trial_last_server_clock"
         private const val PREF_CLOCK_TAMPERED = "trial_clock_tampered"
 
         private const val FILE_NAME_PRIMARY = ".pb_smart_parking_trial.dat"
@@ -50,18 +60,12 @@ class PersistentTrialManager(private val context: Context) {
         ensureTrialInitialized()
     }
 
-    /**
-     * Initializes or recovers the trial record across uninstalls/reinstalls.
-     */
     @Synchronized
     fun ensureTrialInitialized() {
         val machineHash = MachineFingerprint.getHardwareId(context)
         val now = System.currentTimeMillis()
 
-        // 1. Try reading from external persistent storage (persists across uninstall/reinstall)
         val externalRecord = readFromExternalStorage(machineHash)
-
-        // 2. Try reading from internal SharedPreferences
         val prefStart = prefs.getLong(PREF_TRIAL_START, 0L)
         val prefExpiry = prefs.getLong(PREF_TRIAL_EXPIRY, 0L)
 
@@ -69,41 +73,31 @@ class PersistentTrialManager(private val context: Context) {
         val resolvedExpiry: Long
 
         when {
-            // Case A: External storage has a valid record -> Always trust the earliest historical start
             externalRecord != null -> {
                 resolvedStart = if (prefStart in 1 until externalRecord.first) prefStart else externalRecord.first
                 resolvedExpiry = resolvedStart + TRIAL_DURATION_MILLIS
-
-                // Sync internal prefs if missing or newer
                 prefs.edit()
                     .putLong(PREF_TRIAL_START, resolvedStart)
                     .putLong(PREF_TRIAL_EXPIRY, resolvedExpiry)
                     .apply()
             }
-
-            // Case B: SharedPreferences has record, external was missing (first reinstall or external wiped)
             prefStart > 0L && prefExpiry > 0L -> {
                 resolvedStart = prefStart
                 resolvedExpiry = prefExpiry
                 writeToExternalStorage(machineHash, resolvedStart, resolvedExpiry)
             }
-
-            // Case C: Brand new first installation on this physical hardware
             else -> {
                 resolvedStart = now
                 resolvedExpiry = now + TRIAL_DURATION_MILLIS
-
                 prefs.edit()
                     .putLong(PREF_TRIAL_START, resolvedStart)
                     .putLong(PREF_TRIAL_EXPIRY, resolvedExpiry)
                     .putLong(PREF_LAST_SEEN_CLOCK, now)
                     .apply()
-
                 writeToExternalStorage(machineHash, resolvedStart, resolvedExpiry)
             }
         }
 
-        // Clock rollback detection: strictly flag backwards time adjustment (>15 minutes or earlier than start)
         val lastClock = prefs.getLong(PREF_LAST_SEEN_CLOCK, now)
         if (now < resolvedStart - (15 * 60 * 1000L) || now < lastClock - (15 * 60 * 1000L)) {
             prefs.edit().putBoolean(PREF_CLOCK_TAMPERED, true).apply()
@@ -113,20 +107,87 @@ class PersistentTrialManager(private val context: Context) {
     }
 
     /**
-     * Returns current trial status and remaining days.
+     * Synchronizes trial dates with Cloudflare D1 server-side trial registry (RSA-2048 signed).
+     * Prevents trial reset via reinstall even on Android 13 (SUNMI V3) where scoped storage blocks external files.
      */
+    suspend fun syncTrialWithServer(): Boolean = withContext(Dispatchers.IO) {
+        val machineHash = MachineFingerprint.getHardwareId(context)
+        val nonce = SecurityGuard.generateNonce()
+        try {
+            val url = URL("${PbLicenseService.BASE_URL}/api/v1/parking/trial-check")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10000
+                readTimeout = 10000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+
+            val req = JSONObject().apply {
+                put("machineHash", machineHash)
+                put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
+                put("nonce", nonce)
+            }
+            OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(req.toString()) }
+
+            if (conn.responseCode !in 200..299) return@withContext false
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(text)
+            if (!json.optBoolean("success", false)) return@withContext false
+
+            val trialPayload = json.optString("trialPayload", "")
+            val trialSig = json.optString("trialSignature", "")
+            if (!SecurityGuard.verifyRsaSignature(trialPayload, trialSig)) return@withContext false
+
+            // PB_SP_TRIAL_V1|machineHash|firstSeenMs|expiryMs|serverEpochMs|nonce
+            val parts = trialPayload.split("|")
+            if (parts.size < 6 || parts[0] != "PB_SP_TRIAL_V1") return@withContext false
+            if (!parts[1].equals(machineHash, ignoreCase = true)) return@withContext false
+            if (parts[5] != nonce) return@withContext false
+
+            val serverFirstSeen = parts[2].toLongOrNull() ?: return@withContext false
+            val serverExpiry = parts[3].toLongOrNull() ?: return@withContext false
+            val serverNow = parts[4].toLongOrNull() ?: return@withContext false
+
+            val localStart = prefs.getLong(PREF_TRIAL_START, serverFirstSeen)
+            val earliestStart = if (localStart in 1 until serverFirstSeen) localStart else serverFirstSeen
+            val lockedExpiry = minOf(earliestStart + TRIAL_DURATION_MILLIS, serverExpiry)
+
+            val deviceNow = System.currentTimeMillis()
+            val clockRolledBack = deviceNow < (serverNow - CLOCK_TOLERANCE_MS)
+
+            prefs.edit()
+                .putLong(PREF_TRIAL_START, earliestStart)
+                .putLong(PREF_TRIAL_EXPIRY, lockedExpiry)
+                .putLong(PREF_LAST_SERVER_CLOCK, serverNow)
+                .putLong(PREF_LAST_SEEN_CLOCK, max(deviceNow, serverNow))
+                .putBoolean(PREF_CLOCK_TAMPERED, clockRolledBack)
+                .apply()
+
+            writeToExternalStorage(machineHash, earliestStart, lockedExpiry)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun getTrialStatus(): TrialStatus {
-        val now = System.currentTimeMillis()
-        val startEpoch = prefs.getLong(PREF_TRIAL_START, now)
-        val expiryEpoch = prefs.getLong(PREF_TRIAL_EXPIRY, now + TRIAL_DURATION_MILLIS)
+        val deviceNow = System.currentTimeMillis()
+        val lastServerClock = prefs.getLong(PREF_LAST_SERVER_CLOCK, 0L)
+        val effectiveNow = max(deviceNow, lastServerClock)
+
+        val startEpoch = prefs.getLong(PREF_TRIAL_START, effectiveNow)
+        val expiryEpoch = prefs.getLong(PREF_TRIAL_EXPIRY, effectiveNow + TRIAL_DURATION_MILLIS)
         var isClockTampered = prefs.getBoolean(PREF_CLOCK_TAMPERED, false)
 
-        if (now < startEpoch - (15 * 60 * 1000L)) {
+        if (deviceNow < startEpoch - (15 * 60 * 1000L) ||
+            (lastServerClock > 0L && deviceNow < lastServerClock - CLOCK_TOLERANCE_MS)
+        ) {
             isClockTampered = true
             prefs.edit().putBoolean(PREF_CLOCK_TAMPERED, true).apply()
         }
 
-        val millisRemaining = expiryEpoch - now
+        val millisRemaining = expiryEpoch - effectiveNow
         val daysRemaining = if (millisRemaining > 0 && !isClockTampered) {
             ((millisRemaining + (24 * 3600 * 1000L - 1)) / (24 * 3600 * 1000L)).toInt().coerceAtMost(7)
         } else {
@@ -134,7 +195,6 @@ class PersistentTrialManager(private val context: Context) {
         }
 
         val isExpired = daysRemaining <= 0 || isClockTampered
-
         val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
 
         return TrialStatus(
@@ -148,10 +208,6 @@ class PersistentTrialManager(private val context: Context) {
         )
     }
 
-    /**
-     * Reads trial data from external public storage files.
-     * Returns Pair(startEpoch, expiryEpoch) or null if invalid / not found.
-     */
     private fun readFromExternalStorage(machineHash: String): Pair<Long, Long>? {
         val targetFiles = listOfNotNull(
             getPublicFile(Environment.DIRECTORY_DOCUMENTS, FILE_NAME_PRIMARY),
@@ -178,16 +234,11 @@ class PersistentTrialManager(private val context: Context) {
                         }
                     }
                 }
-            } catch (e: Exception) {
-                // Ignore corrupted file and continue checking backups
-            }
+            } catch (_: Exception) {}
         }
         return null
     }
 
-    /**
-     * Writes signed trial record to external public storage so it survives app uninstall.
-     */
     private fun writeToExternalStorage(machineHash: String, startEpoch: Long, expiryEpoch: Long) {
         val signature = computeHmac(machineHash, startEpoch, expiryEpoch)
         val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
@@ -207,7 +258,6 @@ class PersistentTrialManager(private val context: Context) {
         }
 
         val content = json.toString(2)
-
         val targetFiles = listOfNotNull(
             getPublicFile(Environment.DIRECTORY_DOCUMENTS, FILE_NAME_PRIMARY),
             getPublicFile(Environment.DIRECTORY_DOWNLOADS, FILE_NAME_BACKUP)
@@ -217,9 +267,7 @@ class PersistentTrialManager(private val context: Context) {
             try {
                 file.parentFile?.mkdirs()
                 file.writeText(content, Charsets.UTF_8)
-            } catch (e: Exception) {
-                // Ignore storage permission restrictions on older/newer APIs
-            }
+            } catch (_: Exception) {}
         }
     }
 
@@ -227,7 +275,7 @@ class PersistentTrialManager(private val context: Context) {
         return try {
             val dir = Environment.getExternalStoragePublicDirectory(directoryType)
             File(dir, fileName)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
@@ -240,7 +288,7 @@ class PersistentTrialManager(private val context: Context) {
             mac.init(secretKey)
             val bytes = mac.doFinal(raw.toByteArray(Charsets.UTF_8))
             bytes.joinToString("") { "%02x".format(it) }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             MachineFingerprint.sha256("$machineHash:$start:$expiry")
         }
     }

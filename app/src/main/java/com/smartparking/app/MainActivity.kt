@@ -70,8 +70,11 @@ class MainActivity : ComponentActivity() {
         // Register dynamic broadcast receiver for hardware scanner
         registerScannerReceiver()
 
-        // Asynchronously check heartbeat, sync with cloud, and verify terminal version
+        // Asynchronously verify trial/heartbeat, sync with cloud, and check terminal version
         lifecycleScope.launch(Dispatchers.IO) {
+            if (licenseService.getLicenseState() !is PbLicenseService.LicenseState.ProActive) {
+                licenseService.trialManager.syncTrialWithServer()
+            }
             licenseService.sendHeartbeat()
             ParkingSyncService.getInstance(this@MainActivity).syncWithCloud()
             val updateResult = AppVersionManager.getInstance(this@MainActivity).checkForUpdates()
@@ -101,6 +104,7 @@ class MainActivity : ComponentActivity() {
                         capabilities = capabilities,
                         appMetadata = appMetadata,
                         onGenerateTicket = { ticketNo, plateNumber, vehicleType, zone, _, entryTimeMillis ->
+                            com.smartparking.app.security.SecurityGuard.verifyAppIntegrity(this@MainActivity, enforceHardExit = true)
                             val entryTimestamp = SimpleDateFormat("dd MMM yyyy hh:mm:ss a", Locale.getDefault()).format(Date(entryTimeMillis))
                             val siteTitle = when (val st = licenseService.getLicenseState()) {
                                 is PbLicenseService.LicenseState.ProActive -> st.customerName.ifBlank { "Smart Parking" }
@@ -123,6 +127,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onProcessExit = { vehicleInfo, paymentMethod ->
+                            com.smartparking.app.security.SecurityGuard.verifyAppIntegrity(this@MainActivity, enforceHardExit = true)
                             val receiptNo = "RCP-" + SimpleDateFormat("yyMMddHHmmss", Locale.US).format(Date(vehicleInfo.exitTimeMillis))
                             val siteTitle = when (val st = licenseService.getLicenseState()) {
                                 is PbLicenseService.LicenseState.ProActive -> st.customerName.ifBlank { "Smart Parking" }

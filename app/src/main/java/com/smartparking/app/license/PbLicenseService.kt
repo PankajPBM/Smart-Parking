@@ -3,6 +3,9 @@ package com.smartparking.app.license
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import com.smartparking.app.security.SecurityGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -14,15 +17,17 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
 
 /**
- * Client service for PB Systems Central License Authority.
- * Communicates with Cloudflare Workers + D1 backend at https://pblicense.prakashkushwaha77.com.np.
+ * Hardened License Client for PB Systems Central License Authority.
+ * - Hardware-backed AES-256-GCM EncryptedSharedPreferences vault (auto-migrates legacy vault)
+ * - RSA-2048 SHA256withRSA server attestation + random challenge nonce verification
+ * - 72-hour offline grace period & server-clock rollback protection
  */
 class PbLicenseService(private val context: Context) {
 
-    private val prefs: SharedPreferences =
-        context.getSharedPreferences("pb_sp_license_vault", Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences = openSecureVault(context)
 
     val trialManager: PersistentTrialManager = PersistentTrialManager(context)
 
@@ -30,6 +35,9 @@ class PbLicenseService(private val context: Context) {
         const val BASE_URL = "https://pblicense.prakashkushwaha77.com.np"
         const val PRODUCT_CODE = "SMART_PARKING"
         const val PRODUCT_NAME = "Smart Parking (SUNMI POS)"
+
+        private const val LEGACY_VAULT_NAME = "pb_sp_license_vault"
+        private const val SECURE_VAULT_NAME = "pb_sp_license_vault_enc"
 
         private const val PREF_IS_ACTIVATED = "is_license_activated"
         private const val PREF_LICENSE_KEY = "activated_license_key"
@@ -50,8 +58,15 @@ class PbLicenseService(private val context: Context) {
         private const val PREF_LICENSE_HMAC = "activated_license_seal_hmac"
         private const val PREF_REVOKED_REASON = "revoked_reason_notice"
 
+        // RSA-2048 server-signed attestation fields
+        private const val PREF_ATTEST_PAYLOAD = "server_attest_payload"
+        private const val PREF_ATTEST_SIG = "server_attest_sig"
+        private const val PREF_LAST_SERVER_EPOCH = "last_verified_server_epoch"
+
         // 72-hour offline verification grace period so removed devices cannot run offline indefinitely
         private const val OFFLINE_GRACE_PERIOD_MS = 72L * 60L * 60L * 1000L
+        // Maximum allowed device clock lag behind verified server time (2 hours)
+        private const val CLOCK_ROLLBACK_TOLERANCE_MS = 2L * 60L * 60L * 1000L
 
         @Volatile
         private var INSTANCE: PbLicenseService? = null
@@ -62,6 +77,47 @@ class PbLicenseService(private val context: Context) {
                 INSTANCE = instance
                 instance
             }
+        }
+
+        private fun openSecureVault(ctx: Context): SharedPreferences {
+            return try {
+                val masterKey = MasterKey.Builder(ctx)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build()
+                val secure = EncryptedSharedPreferences.create(
+                    ctx,
+                    SECURE_VAULT_NAME,
+                    masterKey,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                )
+                migrateLegacyVaultIfNeeded(ctx, secure)
+                secure
+            } catch (_: Throwable) {
+                // Fallback on older SUNMI ROMs with restricted Keystore providers
+                ctx.getSharedPreferences(LEGACY_VAULT_NAME, Context.MODE_PRIVATE)
+            }
+        }
+
+        private fun migrateLegacyVaultIfNeeded(ctx: Context, secure: SharedPreferences) {
+            val legacy = ctx.getSharedPreferences(LEGACY_VAULT_NAME, Context.MODE_PRIVATE)
+            if (legacy.all.isEmpty()) return
+            if (secure.contains(PREF_IS_ACTIVATED) || secure.contains(PREF_REVOKED_REASON)) {
+                legacy.edit().clear().apply()
+                return
+            }
+            val editor = secure.edit()
+            for ((k, v) in legacy.all) {
+                when (v) {
+                    is Boolean -> editor.putBoolean(k, v)
+                    is Int -> editor.putInt(k, v)
+                    is Long -> editor.putLong(k, v)
+                    is Float -> editor.putFloat(k, v)
+                    is String -> editor.putString(k, v)
+                }
+            }
+            editor.apply()
+            legacy.edit().clear().apply()
         }
     }
 
@@ -111,10 +167,42 @@ class PbLicenseService(private val context: Context) {
         val maxDevices: Int? = null
     )
 
+    private fun verifyStoredAttestation(
+        payload: String,
+        sig: String,
+        expectedKey: String,
+        expectedHw: String,
+        expectedNonce: String? = null
+    ): Long? {
+        if (!SecurityGuard.verifyRsaSignature(payload, sig)) return null
+        val parts = payload.split("|")
+        // PB_SP_V2|licenseKey|boundHardware|expiryUtc_or_LIFETIME|valid|serverEpochMs|nonce|maxDevices|status
+        if (parts.size < 9 || parts[0] != "PB_SP_V2") return null
+        if (!parts[1].equals(expectedKey, ignoreCase = true)) return null
+        if (!parts[2].equals(expectedHw, ignoreCase = true)) return null
+        if (parts[4] != "1") return null
+        val serverEpochMs = parts[5].toLongOrNull() ?: return null
+        if (expectedNonce != null && parts[6] != expectedNonce) return null
+        return serverEpochMs
+    }
+
     /**
-     * Determines current operational license state (Pro Perpetual/Subscription -> 1-Year Trial -> Expired)
+     * Determines current operational license state (RSA-verified Pro -> Server-Synced 7-Day Trial -> Expired)
      */
     fun getLicenseState(): LicenseState {
+        // Distributed silent integrity audit inside license gate
+        val integrity = SecurityGuard.verifyAppIntegrity(context, enforceHardExit = true)
+        if (integrity.isTampered) {
+            return LicenseState.Expired(
+                reason = "Application integrity verification failed",
+                expiryDate = "Blocked",
+                customerName = "",
+                boundHardware = "",
+                productName = PRODUCT_NAME
+            )
+        }
+
+        val currentHw = MachineFingerprint.getHardwareId(context)
         val isActivated = prefs.getBoolean(PREF_IS_ACTIVATED, false)
 
         if (isActivated) {
@@ -122,7 +210,7 @@ class PbLicenseService(private val context: Context) {
             val customer = prefs.getString(PREF_CUSTOMER_NAME, "Licensed Customer") ?: "Licensed Customer"
             val email = prefs.getString(PREF_CONTACT_EMAIL, "") ?: ""
             val phone = prefs.getString(PREF_CONTACT_PHONE, "") ?: ""
-            val boundHw = prefs.getString(PREF_BOUND_HARDWARE, "") ?: MachineFingerprint.getHardwareId(context)
+            val boundHw = prefs.getString(PREF_BOUND_HARDWARE, "") ?: currentHw
             val maxDev = prefs.getInt(PREF_MAX_DEVICES, 1)
             val activeDevs = prefs.getInt(PREF_ACTIVE_DEVICES, 1)
             val devName = prefs.getString(PREF_DEVICE_NAME, "") ?: ""
@@ -132,45 +220,92 @@ class PbLicenseService(private val context: Context) {
             val prodName = prefs.getString(PREF_PRODUCT_NAME, PRODUCT_NAME) ?: PRODUCT_NAME
             val expiryUtc = prefs.getString(PREF_EXPIRY_UTC, null)
             val lastHeartbeat = prefs.getLong(PREF_LAST_HEARTBEAT, 0L)
+            val lastServerEpoch = prefs.getLong(PREF_LAST_SERVER_EPOCH, 0L)
 
-            // Cryptographic Vault Seal Verification (Anti-Tamper)
-            val storedHmac = prefs.getString(PREF_LICENSE_HMAC, null)
-            val expectedHmac = com.smartparking.app.security.SecurityGuard.computeLicenseHmac(key, boundHw, expiryUtc ?: "LIFETIME")
-            if (storedHmac == null || storedHmac != expectedHmac) {
+            // Hardware lock verification (prevents cloning prefs from another SUNMI device)
+            if (!boundHw.equals(currentHw, ignoreCase = true)) {
                 return LicenseState.Expired(
-                    reason = "Security integrity violation: Tampered license credentials detected",
+                    reason = "Terminal hardware binding mismatch",
                     expiryDate = "Revoked",
                     customerName = customer,
-                    boundHardware = boundHw,
+                    boundHardware = currentHw,
                     productName = prodName
                 )
             }
 
-            // 72-Hour Offline Verification Grace Period Check
-            if (lastHeartbeat > 0L && (System.currentTimeMillis() - lastHeartbeat) > OFFLINE_GRACE_PERIOD_MS) {
+            // 1. Verify RSA-2048 Server Attestation if present (mandatory on all v1.2.7+ activations & heartbeats)
+            val attestPayload = prefs.getString(PREF_ATTEST_PAYLOAD, null)
+            val attestSig = prefs.getString(PREF_ATTEST_SIG, null)
+            if (!attestPayload.isNullOrBlank() || !attestSig.isNullOrBlank()) {
+                val verifiedEpoch = if (!attestPayload.isNullOrBlank() && !attestSig.isNullOrBlank()) {
+                    verifyStoredAttestation(attestPayload, attestSig, key, currentHw, expectedNonce = null)
+                } else null
+                if (verifiedEpoch == null) {
+                    return LicenseState.Expired(
+                        reason = "Security integrity violation: Invalid license signature",
+                        expiryDate = "Revoked",
+                        customerName = customer,
+                        boundHardware = currentHw,
+                        productName = prodName
+                    )
+                }
+            }
+
+            // 2. Cryptographic Vault Seal Verification (native-peppered HMAC; allows 1-time legacy migration until first heartbeat)
+            val storedHmac = prefs.getString(PREF_LICENSE_HMAC, null)
+            val expectedNativeHmac = SecurityGuard.computeLicenseHmac(key, boundHw, expiryUtc ?: "LIFETIME")
+            val expectedLegacyHmac = SecurityGuard.computeLegacyLicenseHmac(key, boundHw, expiryUtc ?: "LIFETIME")
+            val hmacValid = storedHmac != null && (
+                storedHmac == expectedNativeHmac ||
+                    (attestPayload.isNullOrBlank() && storedHmac == expectedLegacyHmac)
+            )
+            if (!hmacValid) {
+                return LicenseState.Expired(
+                    reason = "Security integrity violation: Tampered license credentials detected",
+                    expiryDate = "Revoked",
+                    customerName = customer,
+                    boundHardware = currentHw,
+                    productName = prodName
+                )
+            }
+
+            // 3. Server-Clock Rollback Detection
+            val deviceNow = System.currentTimeMillis()
+            if (lastServerEpoch > 0L && deviceNow < (lastServerEpoch - CLOCK_ROLLBACK_TOLERANCE_MS)) {
+                return LicenseState.Expired(
+                    reason = "Device clock mismatch detected. Please enable automatic date & time and tap Refresh.",
+                    expiryDate = "Clock Check Required",
+                    customerName = customer,
+                    boundHardware = currentHw,
+                    productName = prodName
+                )
+            }
+            val effectiveNow = max(deviceNow, lastServerEpoch)
+
+            // 4. 72-Hour Offline Verification Grace Period Check
+            if (lastHeartbeat > 0L && (effectiveNow - lastHeartbeat) > OFFLINE_GRACE_PERIOD_MS) {
                 return LicenseState.Expired(
                     reason = "Offline verification required (72h limit reached). Connect to internet and tap Refresh to verify this terminal seat.",
                     expiryDate = expiryUtc?.let { formatIsoToReadable(it) } ?: "Online Check Required",
                     customerName = customer,
-                    boundHardware = boundHw,
+                    boundHardware = currentHw,
                     productName = prodName
                 )
             }
 
             var daysRemaining: Int? = null
-            // Check if pro license has expired
             if (!expiryUtc.isNullOrBlank()) {
                 val expiryEpoch = parseUtcDate(expiryUtc)
                 if (expiryEpoch != null) {
-                    val diff = expiryEpoch - System.currentTimeMillis()
-                    daysRemaining = (diff / (1000L * 60 * 60 * 24)).toInt()
+                    val diff = expiryEpoch - effectiveNow
+                    daysRemaining = (diff / (1000L * 60L * 60L * 24L)).toInt()
                     if (diff <= 0) {
                         val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
                         return LicenseState.Expired(
                             reason = "Pro subscription period has ended",
                             expiryDate = dateFormat.format(Date(expiryEpoch)),
                             customerName = customer,
-                            boundHardware = boundHw,
+                            boundHardware = currentHw,
                             productName = prodName
                         )
                     }
@@ -195,27 +330,24 @@ class PbLicenseService(private val context: Context) {
             )
         }
 
-        // If terminal was explicitly revoked/blocked remotely, show clear notice instead of silently reverting to trial
         val revokedNotice = prefs.getString(PREF_REVOKED_REASON, null)
         if (!revokedNotice.isNullOrBlank()) {
             return LicenseState.Expired(
                 reason = revokedNotice,
                 expiryDate = "Deactivated",
                 customerName = prefs.getString(PREF_CUSTOMER_NAME, "Terminal Deactivated") ?: "Terminal Deactivated",
-                boundHardware = MachineFingerprint.getHardwareId(context),
+                boundHardware = currentHw,
                 productName = PRODUCT_NAME
             )
         }
 
-        // Check fallback to default 1-Year Trial
         val trialStatus = trialManager.getTrialStatus()
-        val machineHw = MachineFingerprint.getHardwareId(context)
         return if (trialStatus.isTrialActive) {
             LicenseState.TrialActive(
                 daysRemaining = trialStatus.daysRemaining,
                 expiryDate = trialStatus.expiryDateFormatted,
                 startDate = trialStatus.startDateFormatted,
-                boundHardware = machineHw,
+                boundHardware = currentHw,
                 totalDays = trialStatus.totalDays,
                 productName = PRODUCT_NAME
             )
@@ -229,14 +361,14 @@ class PbLicenseService(private val context: Context) {
                 reason = reason,
                 expiryDate = trialStatus.expiryDateFormatted,
                 customerName = "Trial User",
-                boundHardware = machineHw,
+                boundHardware = currentHw,
                 productName = PRODUCT_NAME
             )
         }
     }
 
     /**
-     * Activates license online using PB License Cloud Authority
+     * Activates license online using PB License Cloud Authority with RSA-2048 challenge-nonce verification.
      */
     suspend fun activateOnline(licenseKey: String): ActivationResult = withContext(Dispatchers.IO) {
         val cleanKey = licenseKey.trim().uppercase(Locale.US)
@@ -245,6 +377,8 @@ class PbLicenseService(private val context: Context) {
         if (cleanKey.isBlank()) {
             return@withContext ActivationResult(false, "License key cannot be empty.")
         }
+
+        val nonce = SecurityGuard.generateNonce()
 
         try {
             val url = URL("$BASE_URL/api/v1/activate-online")
@@ -264,6 +398,7 @@ class PbLicenseService(private val context: Context) {
                 put("clientVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
                 put("appVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
                 put("productCode", PRODUCT_CODE)
+                put("nonce", nonce)
             }
 
             OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
@@ -280,10 +415,28 @@ class PbLicenseService(private val context: Context) {
             val message = json.optString("message", "Activation response received.")
 
             if (success) {
+                val boundHardware = json.optString("boundHardware", machineHash)
+                val attestPayload = json.optString("attestPayload", "")
+                val attestSignature = json.optString("attestSignature", "")
+
+                // Mandatory cryptographic verification of server RSA-2048 signature + challenge nonce
+                val verifiedServerEpoch = verifyStoredAttestation(
+                    payload = attestPayload,
+                    sig = attestSignature,
+                    expectedKey = cleanKey,
+                    expectedHw = machineHash,
+                    expectedNonce = nonce
+                )
+                if (verifiedServerEpoch == null) {
+                    return@withContext ActivationResult(
+                        success = false,
+                        message = "Server signature verification failed. Please ensure you have a direct internet connection."
+                    )
+                }
+
                 val customerName = json.optString("customerName", "Valued Customer")
                 val contactEmail = json.optString("contactEmail", "")
                 val contactPhone = json.optString("contactPhone", "")
-                val boundHardware = json.optString("boundHardware", machineHash)
                 val maxDevices = json.optInt("maxDevices", 1)
                 val activeDevices = json.optInt("activeDevices", 1)
                 val deviceName = json.optString("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}")
@@ -293,7 +446,7 @@ class PbLicenseService(private val context: Context) {
                 val productName = json.optString("productName", PRODUCT_NAME)
                 val expiryUtc = json.optString("expiryUtc", "").takeIf { it != "null" && it.isNotBlank() }
                 val licenseEnvelope = json.optString("licenseFileContent", "")
-                val sealHmac = com.smartparking.app.security.SecurityGuard.computeLicenseHmac(
+                val sealHmac = SecurityGuard.computeLicenseHmac(
                     cleanKey, boundHardware, expiryUtc ?: "LIFETIME"
                 )
 
@@ -315,7 +468,10 @@ class PbLicenseService(private val context: Context) {
                     .putString(PREF_PRODUCT_NAME, productName)
                     .putString(PREF_LICENSE_ENVELOPE, licenseEnvelope)
                     .putString(PREF_LICENSE_HMAC, sealHmac)
-                    .putLong(PREF_LAST_HEARTBEAT, System.currentTimeMillis())
+                    .putString(PREF_ATTEST_PAYLOAD, attestPayload)
+                    .putString(PREF_ATTEST_SIG, attestSignature)
+                    .putLong(PREF_LAST_SERVER_EPOCH, verifiedServerEpoch)
+                    .putLong(PREF_LAST_HEARTBEAT, verifiedServerEpoch)
                     .apply()
 
                 val readableExpiry = expiryUtc?.let { formatIsoToReadable(it) } ?: "Lifetime"
@@ -334,19 +490,20 @@ class PbLicenseService(private val context: Context) {
         } catch (e: Exception) {
             ActivationResult(
                 success = false,
-                message = "Connection error: ${e.localizedMessage ?: "Unable to reach PB License server. Please check internet connection."}"
+                message = "Connection error: ${e.localizedMessage ?: "Unable to reach licensing server. Please check internet connection."}"
             )
         }
     }
 
     /**
-     * Heartbeat check to sync license validity and renewal in background
+     * Heartbeat check to sync license validity, verify RSA attestation & detect remote revocation.
      */
     suspend fun sendHeartbeat(): Boolean = withContext(Dispatchers.IO) {
         val isActivated = prefs.getBoolean(PREF_IS_ACTIVATED, false)
         if (!isActivated) return@withContext false
         val key = prefs.getString(PREF_LICENSE_KEY, null) ?: return@withContext false
         val machineHash = MachineFingerprint.getHardwareId(context)
+        val nonce = SecurityGuard.generateNonce()
 
         try {
             val url = URL("$BASE_URL/api/v1/heartbeat")
@@ -366,7 +523,6 @@ class PbLicenseService(private val context: Context) {
                 put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
             }
 
-            // Attach live local Room DB parking stats to heartbeat telemetry
             try {
                 val db = com.smartparking.app.data.local.SmartParkingDatabase.getInstance(context)
                 val cal = java.util.Calendar.getInstance().apply {
@@ -393,6 +549,7 @@ class PbLicenseService(private val context: Context) {
                 put("productCode", PRODUCT_CODE)
                 put("appVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
                 put("clientVersion", com.smartparking.app.BuildConfig.VERSION_NAME)
+                put("nonce", nonce)
                 put("metrics", metricsObj)
             }
 
@@ -408,7 +565,7 @@ class PbLicenseService(private val context: Context) {
                         when (reason) {
                             "DEVICE_BLOCKED" -> "This terminal has been permanently blocked by your administrator."
                             "DEVICE_REVOKED" -> "This terminal was deactivated from your Smart Parking portal."
-                            "SUSPENDED" -> "Your license has been suspended by PB Tech Zone."
+                            "SUSPENDED" -> "Your license has been suspended."
                             "MACHINE_MISMATCH" -> "Terminal hardware binding mismatch."
                             else -> "License is no longer active on this terminal."
                         }
@@ -416,10 +573,24 @@ class PbLicenseService(private val context: Context) {
                     if (reason == "SUSPENDED" || reason == "MACHINE_MISMATCH" || reason == "DEVICE_REVOKED" || reason == "DEVICE_BLOCKED") {
                         revokeLocalActivation(msg)
                     }
+                    false
                 } else {
+                    val attestPayload = json.optString("attestPayload", "")
+                    val attestSignature = json.optString("attestSignature", "")
+                    val verifiedServerEpoch = verifyStoredAttestation(
+                        payload = attestPayload,
+                        sig = attestSignature,
+                        expectedKey = key,
+                        expectedHw = machineHash,
+                        expectedNonce = nonce
+                    ) ?: return@withContext false
+
                     val editor = prefs.edit()
                         .remove(PREF_REVOKED_REASON)
-                        .putLong(PREF_LAST_HEARTBEAT, System.currentTimeMillis())
+                        .putString(PREF_ATTEST_PAYLOAD, attestPayload)
+                        .putString(PREF_ATTEST_SIG, attestSignature)
+                        .putLong(PREF_LAST_SERVER_EPOCH, verifiedServerEpoch)
+                        .putLong(PREF_LAST_HEARTBEAT, verifiedServerEpoch)
                     if (json.has("customerName")) editor.putString(PREF_CUSTOMER_NAME, json.optString("customerName"))
                     if (json.has("contactEmail")) editor.putString(PREF_CONTACT_EMAIL, json.optString("contactEmail"))
                     if (json.has("contactPhone")) editor.putString(PREF_CONTACT_PHONE, json.optString("contactPhone"))
@@ -435,35 +606,30 @@ class PbLicenseService(private val context: Context) {
 
                     val updatedExpiry = if (json.has("expiryUtc")) json.optString("expiryUtc") else prefs.getString(PREF_EXPIRY_UTC, null) ?: "LIFETIME"
                     val updatedHw = if (json.has("boundHardware")) json.optString("boundHardware") else prefs.getString(PREF_BOUND_HARDWARE, machineHash) ?: machineHash
-                    val sealHmac = com.smartparking.app.security.SecurityGuard.computeLicenseHmac(key, updatedHw, updatedExpiry)
+                    val sealHmac = SecurityGuard.computeLicenseHmac(key, updatedHw, updatedExpiry)
                     editor.putString(PREF_LICENSE_HMAC, sealHmac)
 
                     editor.apply()
+                    true
                 }
-                valid
             } else {
                 false
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             false
         }
     }
 
-    /**
-     * Revokes local license activation when removed/blocked remotely from the portal.
-     */
     fun revokeLocalActivation(reason: String) {
         prefs.edit()
             .putBoolean(PREF_IS_ACTIVATED, false)
             .putString(PREF_STATUS, "Deactivated")
             .putString(PREF_REVOKED_REASON, reason)
+            .remove(PREF_ATTEST_PAYLOAD)
+            .remove(PREF_ATTEST_SIG)
             .apply()
     }
 
-    /**
-     * Password-protected on-device deactivation: pushes final shift sync to cloud,
-     * releases this terminal's seat on Cloudflare, and clears local activation.
-     */
     suspend fun deactivateOnline(clientPassword: String): ActivationResult = withContext(Dispatchers.IO) {
         val key = prefs.getString(PREF_LICENSE_KEY, null)
             ?: return@withContext ActivationResult(false, "No active license found on this terminal.")
@@ -474,7 +640,6 @@ class PbLicenseService(private val context: Context) {
             return@withContext ActivationResult(false, "Client Portal password is required.")
         }
 
-        // Push final shift stats to cloud before freeing seat
         try {
             com.smartparking.app.sync.ParkingSyncService.getInstance(context).syncWithCloud()
         } catch (_: Exception) {}
@@ -515,14 +680,11 @@ class PbLicenseService(private val context: Context) {
         } catch (e: Exception) {
             ActivationResult(
                 false,
-                "Connection error: ${e.localizedMessage ?: "Unable to reach PB License server."}"
+                "Connection error: ${e.localizedMessage ?: "Unable to reach licensing server."}"
             )
         }
     }
 
-    /**
-     * Deactivates license on current device (for migration)
-     */
     fun clearLicense() {
         prefs.edit().clear().apply()
     }
@@ -533,7 +695,7 @@ class PbLicenseService(private val context: Context) {
                 timeZone = java.util.TimeZone.getTimeZone("UTC")
             }
             sdf.parse(isoString.take(19))?.time
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
@@ -542,9 +704,8 @@ class PbLicenseService(private val context: Context) {
         return try {
             val epoch = parseUtcDate(isoString) ?: return isoString
             SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(epoch))
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             isoString
         }
     }
 }
-
